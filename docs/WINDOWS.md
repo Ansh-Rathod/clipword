@@ -1,5 +1,7 @@
 # Windows version: handoff brief
 
+> **Status:** built. The Windows app is in `windows/` on `master`; see the Windows sections of `README.md` and `CLAUDE.md`. This brief is kept as the record of the requirements.
+
 The user is continuing on a Windows PC in a **new chat**, so this file is the whole briefing. Read it fully, check the environment, confirm the plan with the user, then build.
 
 ## 1. The goal

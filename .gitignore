@@ -26,6 +26,14 @@ migrate_working_dir/
 
 # Build output
 /build/
+/macos/build/
+
+# Windows (.NET) build output
+bin/
+obj/
+/windows/artifacts/
+*.user
+.vs/
 
 # temp
 temp/
