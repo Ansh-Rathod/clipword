@@ -53,6 +53,21 @@ enum Symbols {
         cache[key] = image
         return image
     }
+
+    /// A symbol drawn in `color`, resolved each time it draws, so dynamic
+    /// colors follow light/dark mode and the accent color. Use this where a
+    /// template image can't be tinted, such as text attachments.
+    static func tinted(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor) -> NSImage? {
+        guard let symbol = image(name, size: size, weight: weight) else { return nil }
+        let tinted = NSImage(size: symbol.size, flipped: false) { rect in
+            symbol.draw(in: rect)
+            color.set()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        tinted.isTemplate = false
+        return tinted
+    }
 }
 
 extension NSView {

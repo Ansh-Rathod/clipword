@@ -153,19 +153,7 @@ enum PaletteMenus {
             menu.addSeparator()
         }
         menu.addSubmenu("When", symbol: "calendar") { sub in
-            let options: [(String, HistoryTimeFilter)] = [
-                ("Any time", .any),
-                ("Today", .today),
-                ("Yesterday", .yesterday),
-                ("Last 7 days", .last7Days),
-                ("This month", .thisMonth),
-            ]
-            for (index, option) in options.enumerated() {
-                if index == 1 { sub.addSeparator() }
-                sub.add(option.0, checked: store.timeFilter == option.1) {
-                    palette.applyFilters(time: option.1)
-                }
-            }
+            buildWhenMenu(sub, store: store, palette: palette)
         }
         menu.addSubmenu("Type", symbol: "square.grid.2x2") { sub in
             sub.add("All Types", checked: store.activeCategory == nil) {
@@ -173,9 +161,10 @@ enum PaletteMenus {
             }
             sub.addSeparator()
             for category in ClipboardCategory.allCases {
-                sub.add(category.label, symbol: category.systemImage, checked: store.activeCategory == category) {
+                let item = sub.add(category.label, symbol: category.systemImage, checked: store.activeCategory == category) {
                     palette.applyFilters(category: .some(category))
                 }
+                item.badge = NSMenuItemBadge(count: store.count(for: category))
             }
         }
         menu.addSubmenu("App", symbol: "app.badge") { sub in
@@ -185,9 +174,10 @@ enum PaletteMenus {
             let apps = store.availableApps
             if !apps.isEmpty { sub.addSeparator() }
             for app in apps {
-                let item = sub.add("\(app.name) (\(app.count))", checked: store.activeAppBundleId == app.bundleId) {
+                let item = sub.add(app.name, checked: store.activeAppBundleId == app.bundleId) {
                     palette.applyFilters(app: .some(app.bundleId))
                 }
+                item.badge = NSMenuItemBadge(count: app.count)
                 if let icon = AppNames.icon(for: app.bundleId)?.copy() as? NSImage {
                     icon.size = NSSize(width: 16, height: 16)
                     item.image = icon
@@ -195,5 +185,146 @@ enum PaletteMenus {
             }
         }
         return menu
+    }
+
+    // MARK: When
+
+    /// Presets with clip counts, the most recent days that have clips, and a
+    /// calendar for any custom range.
+    private static func buildWhenMenu(_ sub: NSMenu, store: HistoryStore, palette: PaletteViewController) {
+        let calendar = Calendar.current
+        let current = store.timeFilter
+        // Count per calendar day once; every preset is then evaluated per day
+        // instead of per clip, so the menu opens instantly on huge histories.
+        var perDay: [Date: Int] = [:]
+        for item in store.items {
+            if let category = store.activeCategory, item.category != category { continue }
+            if let app = store.activeAppBundleId, item.applicationBundleId != app { continue }
+            perDay[calendar.startOfDay(for: item.lastCopiedAt), default: 0] += 1
+        }
+        func count(_ filter: HistoryTimeFilter) -> Int {
+            perDay.reduce(0) { filter.contains($1.key) ? $0 + $1.value : $0 }
+        }
+
+        sub.add("Any Time", checked: !current.isActive) {
+            palette.applyFilters(time: .any)
+        }
+        sub.addSeparator()
+        for preset in HistoryTimeFilter.presets {
+            let total = count(preset)
+            let item = sub.add(preset.label, checked: current == preset) {
+                palette.applyFilters(time: preset)
+            }
+            item.badge = NSMenuItemBadge(count: total)
+            item.isEnabled = total > 0 || current == preset
+        }
+
+        // Individual days before yesterday that have clips.
+        let earlier = perDay.keys
+            .filter { !calendar.isDateInToday($0) && !calendar.isDateInYesterday($0) }
+            .sorted(by: >)
+            .prefix(7)
+        if !earlier.isEmpty {
+            sub.addSeparator()
+            sub.addItem(.sectionHeader(title: "Recent Days"))
+            for day in earlier {
+                let filter = HistoryTimeFilter.spanning(day, to: day)
+                let item = sub.add(HistoryTimeFilter.sectionTitle(for: day, calendar: calendar), checked: current == filter) {
+                    palette.applyFilters(time: filter)
+                }
+                item.badge = NSMenuItemBadge(count: perDay[day] ?? 0)
+            }
+        }
+
+        sub.addSeparator()
+        let isCustom: Bool = {
+            guard case .days = current else { return false }
+            return !earlier.contains { HistoryTimeFilter.spanning($0, to: $0) == current }
+        }()
+        let customTitle = isCustom ? "Custom: \(current.label)" : "Custom Range"
+        sub.addSubmenu(customTitle, symbol: "calendar.badge.clock") { rangeMenu in
+            let item = NSMenuItem()
+            item.view = DateRangeMenuView(range: store.selectableDateRange, current: current) { from, to in
+                sub.supermenu?.cancelTracking()
+                sub.cancelTracking()
+                palette.applyFilters(time: .spanning(from, to: to))
+            }
+            rangeMenu.addItem(item)
+        }
+        if isCustom, let item = sub.items.last { item.state = .on }
+    }
+}
+
+/// Calendar inside a menu: click a day, or drag across days, then Show.
+final class DateRangeMenuView: NSView {
+    private let picker = NSDatePicker()
+    private let summary = NSTextField(labelWithString: "")
+    private let onApply: (Date, Date) -> Void
+
+    init(range: ClosedRange<Date>, current: HistoryTimeFilter, onApply: @escaping (Date, Date) -> Void) {
+        self.onApply = onApply
+        super.init(frame: .zero)
+
+        let calendar = Calendar.current
+        picker.datePickerStyle = .clockAndCalendar
+        picker.datePickerElements = .yearMonthDay
+        picker.datePickerMode = .range
+        picker.isBezeled = false
+        picker.isBordered = false
+        picker.drawsBackground = false
+        picker.focusRingType = .none
+        picker.minDate = calendar.startOfDay(for: range.lowerBound)
+        picker.maxDate = range.upperBound
+        if case .days(let from, let to) = current {
+            picker.dateValue = from
+            picker.timeInterval = to.timeIntervalSince(from)
+        } else {
+            picker.dateValue = calendar.startOfDay(for: .now)
+            picker.timeInterval = 0
+        }
+        picker.target = self
+        picker.action = #selector(pickerChanged)
+        picker.sizeToFit()
+
+        summary.font = .systemFont(ofSize: 12)
+        summary.textColor = .secondaryLabelColor
+        summary.lineBreakMode = .byTruncatingTail
+
+        let show = NSButton(title: "Show", target: self, action: #selector(apply))
+        show.bezelStyle = .glass
+        show.tintProminence = .primary
+        show.keyEquivalent = "\r"
+        show.controlSize = .small
+
+        let width = max(picker.frame.width, 200) + 24
+        let height = picker.frame.height + 48
+        frame = NSRect(x: 0, y: 0, width: width, height: height)
+        picker.setFrameOrigin(NSPoint(x: (width - picker.frame.width) / 2, y: 40))
+        show.sizeToFit()
+        show.setFrameOrigin(NSPoint(x: width - show.frame.width - 14, y: 8))
+        summary.frame = NSRect(x: 14, y: 12, width: show.frame.minX - 22, height: 16)
+        [picker, summary, show].forEach(addSubview)
+        updateSummary()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var selection: (Date, Date) {
+        let calendar = Calendar.current
+        let from = calendar.startOfDay(for: picker.dateValue)
+        let to = calendar.startOfDay(for: picker.dateValue.addingTimeInterval(max(picker.timeInterval, 0)))
+        return (from, to)
+    }
+
+    private func updateSummary() {
+        let (from, to) = selection
+        summary.stringValue = HistoryTimeFilter.spanning(from, to: to).label
+    }
+
+    @objc private func pickerChanged() { updateSummary() }
+
+    @objc private func apply() {
+        let (from, to) = selection
+        onApply(from, to)
     }
 }

@@ -51,7 +51,13 @@ enum HistoryTimeFilter: Equatable, Hashable {
     case today
     case yesterday
     case last7Days
+    case last30Days
+    case thisWeek
+    case lastWeek
     case thisMonth
+    case lastMonth
+    case last3Months
+    case thisYear
     /// Inclusive calendar days, each normalized to the start of the day.
     case days(from: Date, to: Date)
 
@@ -74,7 +80,13 @@ enum HistoryTimeFilter: Equatable, Hashable {
         case .today: return "Today"
         case .yesterday: return "Yesterday"
         case .last7Days: return "Last 7 days"
+        case .last30Days: return "Last 30 days"
+        case .thisWeek: return "This week"
+        case .lastWeek: return "Last week"
         case .thisMonth: return "This month"
+        case .lastMonth: return "Last month"
+        case .last3Months: return "Last 3 months"
+        case .thisYear: return "This year"
         case .days(let from, let to):
             let calendar = Calendar.current
             if calendar.isDate(from, inSameDayAs: to) {
@@ -93,17 +105,42 @@ enum HistoryTimeFilter: Equatable, Hashable {
         case .yesterday:
             return calendar.isDateInYesterday(date)
         case .last7Days:
-            let start = calendar.startOfDay(for: now)
-            guard let from = calendar.date(byAdding: .day, value: -6, to: start) else { return true }
-            return date >= from
+            return date >= Self.daysBack(6, from: now, calendar: calendar)
+        case .last30Days:
+            return date >= Self.daysBack(29, from: now, calendar: calendar)
+        case .thisWeek:
+            return calendar.isDate(date, equalTo: now, toGranularity: .weekOfYear)
+        case .lastWeek:
+            guard let lastWeek = calendar.date(byAdding: .weekOfYear, value: -1, to: now) else { return false }
+            return calendar.isDate(date, equalTo: lastWeek, toGranularity: .weekOfYear)
         case .thisMonth:
             return calendar.isDate(date, equalTo: now, toGranularity: .month)
+        case .lastMonth:
+            guard let lastMonth = calendar.date(byAdding: .month, value: -1, to: now) else { return false }
+            return calendar.isDate(date, equalTo: lastMonth, toGranularity: .month)
+        case .last3Months:
+            let start = calendar.startOfDay(for: now)
+            guard let from = calendar.date(byAdding: .month, value: -3, to: start) else { return true }
+            return date >= from
+        case .thisYear:
+            return calendar.isDate(date, equalTo: now, toGranularity: .year)
         case .days(let from, let to):
             let day = calendar.startOfDay(for: date)
             let start = calendar.startOfDay(for: min(from, to))
             let end = calendar.startOfDay(for: max(from, to))
             return day >= start && day <= end
         }
+    }
+
+    /// Presets offered in the filter menu, in menu order.
+    static let presets: [HistoryTimeFilter] = [
+        .today, .yesterday, .thisWeek, .lastWeek, .last7Days, .last30Days,
+        .thisMonth, .lastMonth, .last3Months, .thisYear,
+    ]
+
+    private static func daysBack(_ days: Int, from now: Date, calendar: Calendar) -> Date {
+        let start = calendar.startOfDay(for: now)
+        return calendar.date(byAdding: .day, value: -days, to: start) ?? start
     }
 
     static func spanning(_ from: Date, to: Date, calendar: Calendar = .current) -> HistoryTimeFilter {

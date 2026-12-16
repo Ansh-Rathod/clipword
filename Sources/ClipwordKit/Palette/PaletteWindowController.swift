@@ -53,6 +53,14 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
         panel.setAccessibilityTitle("Clipword")
         panel.contentViewController = palette
         panel.setContentSize(Theme.paletteSize)
+        // The palette is a fixed size. Lock it so no content (a large image,
+        // a long unbreakable string) can ever grow the panel through Auto Layout.
+        panel.contentMinSize = Theme.paletteSize
+        panel.contentMaxSize = Theme.paletteSize
+        NSLayoutConstraint.activate([
+            palette.view.widthAnchor.constraint(equalToConstant: Theme.paletteSize.width),
+            palette.view.heightAnchor.constraint(equalToConstant: Theme.paletteSize.height),
+        ])
         panel.delegate = self
 
         palette.onHide = { [weak self] in self?.hide() }

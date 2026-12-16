@@ -45,17 +45,13 @@ final class FilterChipButton: NSButton {
             string: title + " ",
             attributes: [.font: Theme.font(13, .medium), .foregroundColor: tint]
         )
-        if let chevron = Symbols.image("chevron.down", size: 9, weight: .bold) {
+        // Same color as the title, so the chevron matches the theme (and the
+        // accent when filters are on) instead of a fixed gray.
+        if let chevron = Symbols.tinted("chevron.down", size: 9, weight: .bold, color: tint) {
             let attachment = NSTextAttachment()
             attachment.image = chevron
             attachment.bounds = NSRect(x: 0, y: 1, width: chevron.size.width, height: chevron.size.height)
-            let chevronString = NSMutableAttributedString(attachment: attachment)
-            chevronString.addAttribute(
-                .foregroundColor,
-                value: emphasized ? Theme.accent.withAlphaComponent(0.8) : NSColor.secondaryLabelColor,
-                range: NSRange(location: 0, length: chevronString.length)
-            )
-            text.append(chevronString)
+            text.append(NSAttributedString(attachment: attachment))
         }
         attributedTitle = text
         toolTip = emphasized ? "Filters: \(title)" : "Filter by date, type or app"

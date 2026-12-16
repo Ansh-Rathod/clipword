@@ -128,6 +128,9 @@ final class DetailPaneView: NSView {
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.imageAlignment = .alignTop
         imageView.translatesAutoresizingMaskIntoConstraints = false
+        // The image's pixel size must never push the pane (and the panel)
+        // wider: it scales to whatever width the layout gives it.
+        Self.ignoreIntrinsicSize(imageView)
         imageView.wantsLayer = true
         imageView.layer?.cornerRadius = 10
         imageView.layer?.cornerCurve = .continuous
@@ -158,6 +161,7 @@ final class DetailPaneView: NSView {
         linkImage.layer?.cornerCurve = .continuous
         linkImage.layer?.masksToBounds = true
         linkImage.translatesAutoresizingMaskIntoConstraints = false
+        Self.ignoreIntrinsicSize(linkImage)
         linkImage.onClick = { [weak self] in self?.openCurrentLink() }
         linkTitle.font = Theme.font(15, .semibold)
         linkTitle.textColor = .labelColor
@@ -416,6 +420,13 @@ final class DetailPaneView: NSView {
         row.spacing = 7
         row.translatesAutoresizingMaskIntoConstraints = false
         return row
+    }
+
+    private static func ignoreIntrinsicSize(_ view: NSView) {
+        for orientation in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            view.setContentCompressionResistancePriority(.init(1), for: orientation)
+            view.setContentHuggingPriority(.init(1), for: orientation)
+        }
     }
 
     static func activityDate(_ date: Date) -> String {

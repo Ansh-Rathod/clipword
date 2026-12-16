@@ -11,6 +11,14 @@ enum E2EDriver {
         let steps = keys.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
         for (index, step) in steps.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 + Double(index) * 0.4) {
+                if step == "whenmenu" {
+                    palette.showFilterSubmenu("When")
+                    return
+                }
+                if step == "rangemenu" {
+                    palette.showFilterSubmenu("When/Custom Range")
+                    return
+                }
                 guard step != "wait", let event = event(for: step, window: palette.view.window) else { return }
                 if !palette.handleKeyDown(event) {
                     palette.view.window?.sendEvent(event)

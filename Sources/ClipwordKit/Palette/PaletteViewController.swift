@@ -457,6 +457,20 @@ final class PaletteViewController: NSViewController, NSTextFieldDelegate {
         menu.popUp(positioning: nil, at: point, in: filterChip)
     }
 
+    /// E2E hook: pops a submenu of the filter menu (path like "When/Custom
+    /// Range") at the chip.
+    func showFilterSubmenu(_ path: String) {
+        var menu = PaletteMenus.filterMenu(store: store, palette: self)
+        for title in path.split(separator: "/") {
+            guard let item = menu.items.first(where: { $0.title == title }), let submenu = item.submenu else { return }
+            menu.removeItem(item)
+            item.submenu = nil
+            menu = submenu
+        }
+        let submenu = menu
+        submenu.popUp(positioning: nil, at: NSPoint(x: 0, y: filterChip.bounds.height + 6), in: filterChip)
+    }
+
     // MARK: Search & filters
 
     func controlTextDidChange(_ obj: Notification) {
