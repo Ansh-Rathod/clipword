@@ -58,6 +58,8 @@ final class PaletteViewController: NSViewController, NSTextFieldDelegate {
 
     // Views
     let glass = NSGlassEffectView()
+    let backdrop = PaletteBackdropView()
+    private var opacityObservation: Defaults.Observation?
     let searchField = PaletteSearchField()
     private let searchIcon = NSImageView()
     private(set) var backButton: NSButton!
@@ -110,7 +112,20 @@ final class PaletteViewController: NSViewController, NSTextFieldDelegate {
         glass.style = .regular
         let content = NSView()
         glass.contentView = content
-        view = glass
+        // Solid layer under the content, over the glass: its opacity is the
+        // "Background opacity" setting (0 = pure glass).
+        content.addSubview(backdrop)
+        backdrop.pin(to: content)
+        backdrop.opacity = Defaults[.paletteOpacity]
+        opacityObservation = Defaults.observe(.paletteOpacity, options: []) { [weak self] change in
+            Task { @MainActor in self?.backdrop.opacity = change.newValue }
+        }
+        // The root clips everything to the panel's rounded shape, so the
+        // window's alpha (and therefore its shadow) is exactly that shape.
+        let root = PaletteRootView()
+        root.addSubview(glass)
+        glass.pin(to: root)
+        view = root
 
         backButton = makeGlassIconButton(symbol: "chevron.left", label: "Back to Recents", target: self, action: #selector(backClicked))
         gearButton = makeGlassIconButton(symbol: "gearshape", label: "Settings", target: self, action: #selector(settingsClicked))

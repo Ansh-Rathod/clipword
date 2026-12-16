@@ -2,6 +2,7 @@
 # Builds Clipword.app from the Swift package.
 #   scripts/build-app.sh            → release build in build/Clipword.app
 #   scripts/build-app.sh debug      → debug build
+#   CLIPWORD_APP_OUT=/path/X.app     → write the bundle somewhere else
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,7 +12,8 @@ cd "$ROOT"
 swift build -c "$CONFIG" --product Clipword
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 
-APP="$ROOT/build/Clipword.app"
+APP="${CLIPWORD_APP_OUT:-$ROOT/build/Clipword.app}"
+mkdir -p "$(dirname "$APP")"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 

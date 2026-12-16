@@ -144,6 +144,7 @@ struct KeyCaps: View {
 struct GeneralPane: View {
     @ObservedObject var model: SettingsModel
     @Default(.launchAtLogin) private var launchAtLogin
+    @Default(.paletteOpacity) private var paletteOpacity
     @Default(.popupPosition) private var popupPosition
     @Default(.searchMode) private var searchMode
     @Default(.pasteAutomatically) private var pasteAutomatically
@@ -157,6 +158,25 @@ struct GeneralPane: View {
             Section("Window") {
                 Picker("Open at", selection: $popupPosition) {
                     ForEach(PopupPosition.allCases) { Text($0.label).tag($0) }
+                }
+                LabeledContent {
+                    HStack(spacing: 10) {
+                        Image(systemName: "circle.dotted")
+                            .foregroundStyle(.secondary)
+                            .help("Clear glass")
+                        Slider(value: $paletteOpacity, in: 0...1)
+                            .frame(minWidth: 160, maxWidth: 220)
+                        Image(systemName: "circle.fill")
+                            .foregroundStyle(.secondary)
+                            .help("Solid")
+                        Text(paletteOpacity, format: .percent.precision(.fractionLength(0)))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 40, alignment: .trailing)
+                    }
+                } label: {
+                    Text("Background opacity")
+                    Text("Lower is more see-through glass")
                 }
             }
             Section("Shortcuts") {

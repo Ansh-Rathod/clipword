@@ -23,6 +23,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // Don't start with a control focused: SwiftUI would otherwise focus
+        // the shortcut recorder, and the next key press would replace the
+        // user's shortcut.
+        DispatchQueue.main.async { [weak window] in
+            window?.makeFirstResponder(nil)
+        }
     }
 
     /// Brings an open settings window forward. Returns false when closed.

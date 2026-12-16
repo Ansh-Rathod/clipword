@@ -118,6 +118,9 @@ extension Defaults.Keys {
     static let pasteAutomatically = Key<Bool>("pasteAutomatically", default: true, suite: .clipword)
     static let pasteWithoutFormatting = Key<Bool>("pasteWithoutFormatting", default: false, suite: .clipword)
     static let searchMode = Key<SearchMode>("searchMode", default: .mixed, suite: .clipword)
+    /// How solid the palette's background is: 0 is clear Liquid Glass, 1 is
+    /// fully opaque. Set in Settings → General → Window.
+    static let paletteOpacity = Key<Double>("paletteOpacity", default: 0.6, suite: .clipword)
     static let popupPosition = Key<PopupPosition>("popupPosition", default: .center, suite: .clipword)
     /// Serialized `NSRect` of the last panel frame, used when `popupPosition` is `.lastPosition`.
     static let popupLastFrame = Key<String>("popupLastFrame", default: "", suite: .clipword)

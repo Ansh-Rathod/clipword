@@ -33,7 +33,7 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
         self.palette = palette
         panel = PalettePanel(
             contentRect: NSRect(origin: .zero, size: Theme.paletteSize),
-            styleMask: [.borderless, .fullSizeContentView],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
@@ -130,6 +130,11 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
 
     private func present(activate: Bool) {
         panel.orderFrontRegardless()
+        // The shadow is computed from the window's alpha. Recompute it once the
+        // rounded content has drawn, so it never keeps a stale outline.
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.display()
+        panel.invalidateShadow()
         if activate {
             NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)

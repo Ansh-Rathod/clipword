@@ -331,3 +331,43 @@ final class PlaceholderView: NSView {
 
     var title: String { label.stringValue }
 }
+
+/// Root of the palette: transparent, clipped to the panel's continuous
+/// rounded rectangle so nothing (including the window shadow) shows the
+/// window's own rectangular or system-rounded frame.
+final class PaletteRootView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = Theme.panelRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.backgroundColor = .clear
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isOpaque: Bool { false }
+}
+
+/// Window-background fill drawn over the glass at a user-chosen opacity.
+/// Drawn (not a layer color) so it follows light/dark mode changes.
+final class PaletteBackdropView: NSView {
+    var opacity: Double = 0 {
+        didSet {
+            let clamped = min(max(opacity, 0), 1)
+            if clamped != opacity { opacity = clamped; return }
+            isHidden = opacity <= 0.001
+            needsDisplay = true
+        }
+    }
+
+    override var isOpaque: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.withAlphaComponent(opacity).setFill()
+        dirtyRect.fill()
+    }
+}
