@@ -85,6 +85,23 @@ internal sealed class E2EDriver(AppHost host, string resultsPath)
         Check(palette.InfoRowCount > 2, "detail info loads after the selection settles");
         Check(palette.DetailText.Length > 0, "detail text shows");
 
+        // Heavy-detail cost: force the full detail render inline on each step and measure
+        // the layout pass - this is the hitch a user feels when a scroll rest lands on a
+        // heavy clip (huge text or a big screenshot).
+        var settle = new List<double>();
+        for (var i = 0; i < 40; i++)
+        {
+            palette.SimulateKey(VirtualKey.Down, Mods.None);
+            host.Controller.FlushDetail();
+            var t = Stopwatch.GetTimestamp();
+            palette.RootElement.UpdateLayout();
+            settle.Add(Stopwatch.GetElapsedTime(t).TotalMilliseconds);
+            await Frame();
+        }
+        settle.Sort();
+        Line(string.Create(CultureInfo.InvariantCulture,
+            $"settle_layout x40: avg {settle.Average():F2}ms p95 {settle[(int)Math.Min(settle.Count - 1, Math.Round(settle.Count * 0.95))]:F2}ms max {settle[^1]:F2}ms detail_chars {palette.DetailText.Length}"));
+
         var realized = palette.RealizedRowCount;
         Line($"realized_rows {realized} of {model.Entries.Count}");
         Check(realized is > 0 and < 200, "list is virtualized");

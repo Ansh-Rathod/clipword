@@ -14,7 +14,9 @@ public enum Key
 public sealed class DetailContent
 {
     public required string Text { get; init; }
-    public byte[]? ImageData { get; init; }
+    /// <summary>Loads the image blob on demand: multi-MB SQLite reads must not happen on the UI thread.</summary>
+    public Func<byte[]?>? LoadImage { get; init; }
+    public string? ImageKey { get; init; }
     public string? AppId { get; init; }
     public required string AppName { get; init; }
     public Category Category { get; init; }
