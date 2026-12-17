@@ -67,7 +67,7 @@ public sealed partial class SettingsWindow : Window
         }
     }
 
-    private void Render()
+    private void Render(bool scrollToTop = true)
     {
         StopRecording();
         Page.Children.Clear();
@@ -80,14 +80,14 @@ public sealed partial class SettingsWindow : Window
             case SettingsSection.Ignore: Ignore(); break;
             default: Advanced(); break;
         }
-        PageScroll.ChangeView(null, 0, null, true);
+        if (scrollToTop) PageScroll.ChangeView(null, 0, null, true);
     }
 
     // MARK: Building blocks
 
     private void Section(string text) => Page.Children.Add(new TextBlock { Text = text, Style = (Style)Application.Current.Resources["SettingsSection"] });
 
-    private Grid Card(string header, string? description, FrameworkElement? control, string? glyph = null)
+    private (Grid card, TextBlock? description) Card(string header, string? description, FrameworkElement? control, string? glyph = null)
     {
         var grid = new Grid { Style = (Style)Application.Current.Resources["SettingsCard"], ColumnSpacing = 16 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -96,7 +96,12 @@ public sealed partial class SettingsWindow : Window
         if (glyph is not null) grid.Children.Add(new FontIcon { Glyph = glyph, FontSize = 18, VerticalAlignment = VerticalAlignment.Center });
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
         text.Children.Add(new TextBlock { Text = header, TextWrapping = TextWrapping.Wrap });
-        if (description is not null) text.Children.Add(new TextBlock { Text = description, Style = (Style)Application.Current.Resources["SettingsDescription"] });
+        TextBlock? desc = null;
+        if (description is not null)
+        {
+            desc = new TextBlock { Text = description, Style = (Style)Application.Current.Resources["SettingsDescription"] };
+            text.Children.Add(desc);
+        }
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
         if (control is not null)
@@ -106,7 +111,7 @@ public sealed partial class SettingsWindow : Window
             grid.Children.Add(control);
         }
         Page.Children.Add(grid);
-        return grid;
+        return (grid, desc);
     }
 
     private void Toggle(string header, string? description, Func<bool> get, Action<bool> set, string? glyph = null)
@@ -117,14 +122,15 @@ public sealed partial class SettingsWindow : Window
         Card(header, description, toggle, glyph);
     }
 
-    private void Choice<T>(string header, string? description, IReadOnlyList<T> values, Func<T, string> label, Func<T> get, Action<T> set, string? glyph = null)
+    private TextBlock? Choice<T>(string header, string? description, IReadOnlyList<T> values, Func<T, string> label, Func<T> get, Action<T> set, string? glyph = null)
     {
         var combo = new ComboBox { MinWidth = 180 };
         foreach (var value in values) combo.Items.Add(label(value));
         combo.SelectedIndex = Math.Max(0, values.ToList().IndexOf(get()));
         combo.SelectionChanged += (_, _) => { if (combo.SelectedIndex >= 0) set(values[combo.SelectedIndex]); };
         AutomationName(combo, header);
-        Card(header, description, combo, glyph);
+        var (_, desc) = Card(header, description, combo, glyph);
+        return desc;
     }
 
     private static void AutomationName(DependencyObject element, string name) =>
@@ -152,37 +158,42 @@ public sealed partial class SettingsWindow : Window
         Section("Shortcuts");
         Card("Open Clipword", "Click the field, then press a new shortcut", ShortcutRecorder(), "");
         var reference = new StackPanel { Spacing = 0 };
-        var paste = _prefs.PasteAutomatically;
-        (string, string[])[] rows =
-        [
-            ("Search clips and bookmarks", ["Type"]),
-            ("Move through the list", ["↑", "↓"]),
-            (paste ? "Paste selected item" : "Copy selected item", ["↵"]),
-            (paste ? "Copy selected item" : "Paste selected item", ["Ctrl", "↵"]),
-            ("Paste or copy without formatting", ["Shift", "↵"]),
-            ("Toggle bookmarks / recent", ["Ctrl", "B"]),
-            ("Item actions menu", ["Ctrl", "K"]),
-            ("Copy selected item", ["Ctrl", "C"]),
-            ("Edit selected item", ["Ctrl", "E"]),
-            ("Add to paste stack", ["Ctrl", "Shift", "V"]),
-            ("Bookmark selected item", ["Alt", "B"]),
-            ("Pin selected item", ["Alt", "P"]),
-            ("Delete selected item", ["Ctrl", "Backspace"]),
-            ("Focus search", ["Ctrl", "/"]),
-            ("Jump to first / last item", ["Home", "End"]),
-            ("Page up / down", ["PgUp", "PgDn"]),
-            ("Settings", ["Ctrl", ","]),
-            ("Clear search, filter, then hide", ["Esc"]),
-        ];
-        foreach (var (label, keys) in rows)
+        void BuildShortcuts()
         {
-            var row = new Grid { Padding = new Thickness(0, 6, 0, 6) };
-            row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
-            var caps = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right };
-            foreach (var key in keys) caps.Children.Add(PaletteWindow.Keycap(key));
-            row.Children.Add(caps);
-            reference.Children.Add(row);
+            reference.Children.Clear();
+            var paste = _prefs.PasteAutomatically;
+            (string, string[])[] rows =
+            [
+                ("Search clips and bookmarks", ["Type"]),
+                ("Move through the list", ["↑", "↓"]),
+                (paste ? "Paste selected item" : "Copy selected item", ["↵"]),
+                (paste ? "Copy selected item" : "Paste selected item", ["Ctrl", "↵"]),
+                ("Paste or copy without formatting", ["Shift", "↵"]),
+                ("Toggle bookmarks / recent", ["Ctrl", "B"]),
+                ("Item actions menu", ["Ctrl", "K"]),
+                ("Copy selected item", ["Ctrl", "C"]),
+                ("Edit selected item", ["Ctrl", "E"]),
+                ("Add to paste stack", ["Ctrl", "Shift", "V"]),
+                ("Bookmark selected item", ["Alt", "B"]),
+                ("Pin selected item", ["Alt", "P"]),
+                ("Delete selected item", ["Ctrl", "Backspace"]),
+                ("Focus search", ["Ctrl", "/"]),
+                ("Jump to first / last item", ["Home", "End"]),
+                ("Page up / down", ["PgUp", "PgDn"]),
+                ("Settings", ["Ctrl", ","]),
+                ("Clear search, filter, then hide", ["Esc"]),
+            ];
+            foreach (var (label, keys) in rows)
+            {
+                var row = new Grid { Padding = new Thickness(0, 6, 0, 6) };
+                row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+                var caps = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right };
+                foreach (var key in keys) caps.Children.Add(PaletteWindow.Keycap(key));
+                row.Children.Add(caps);
+                reference.Children.Add(row);
+            }
         }
+        BuildShortcuts();
         var expander = new Expander
         {
             Header = "Keyboard shortcuts in the palette",
@@ -198,7 +209,17 @@ public sealed partial class SettingsWindow : Window
         Choice("Search mode", "Mixed tries exact, then regex, then fuzzy", Enum.GetValues<SearchMode>(), m => m.Label(), () => _prefs.SearchMode, v => _prefs.SearchMode = v, "");
 
         Section("Paste");
-        Choice("Return key", "Ctrl+Return does the other action", [true, false], v => v ? "Paste" : "Copy to clipboard", () => _prefs.PasteAutomatically, v => { _prefs.PasteAutomatically = v; Render(); }, "");
+        TextBlock? returnKeyDescription = null;
+        returnKeyDescription = Choice("Return key",
+            _prefs.PasteAutomatically ? "Ctrl+Return copies instead" : "Ctrl+Return pastes instead",
+            [true, false], v => v ? "Paste where you were working" : "Copy to clipboard",
+            () => _prefs.PasteAutomatically, v =>
+            {
+                _prefs.PasteAutomatically = v;
+                if (returnKeyDescription is not null)
+                    returnKeyDescription.Text = v ? "Ctrl+Return copies instead" : "Ctrl+Return pastes instead";
+                BuildShortcuts();
+            }, "");
         Toggle("Paste without formatting by default", null, () => _prefs.PasteWithoutFormatting, v => _prefs.PasteWithoutFormatting = v, "");
     }
 
@@ -345,7 +366,7 @@ public sealed partial class SettingsWindow : Window
                 case IgnoreTab.Types: _prefs.IgnoredPasteboardTypes = distinct; break;
                 default: _prefs.IgnoredRegexPatterns = distinct; break;
             }
-            Render();
+            Render(scrollToTop: false);
         }
 
         var list = new StackPanel { Spacing = 0 };
@@ -361,7 +382,7 @@ public sealed partial class SettingsWindow : Window
             if (_ignoreTab == IgnoreTab.Apps)
             {
                 var name = File.Exists(value) ? AppNames.Name(value) : value;
-                var card = Card(name, File.Exists(value) ? value : null, remove);
+                var (card, _) = Card(name, File.Exists(value) ? value : null, remove);
                 if (AppIcons.Get(value) is { } icon) card.Children.Add(new Image { Source = icon, Width = 20, Height = 20 });
                 else card.Children.Add(new FontIcon { Glyph = "", FontSize = 18 });
             }
