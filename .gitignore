@@ -24,15 +24,16 @@ migrate_working_dir/
 # is commented out by default.
 #.vscode/
 
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
-.dart_tool/
-.flutter-plugins-dependencies
-.pub-cache/
-.pub/
+# Build output
 /build/
-/coverage/
+/macos/build/
+
+# Windows (.NET) build output
+bin/
+obj/
+/windows/artifacts/
+*.user
+.vs/
 
 # temp
 temp/
@@ -43,20 +44,3 @@ tmp/
 DerivedData/
 xcuserdata/
 *.xcuserstate
-
-# Symbolication related
-app.*.symbols
-
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
-/android/app/debug
-/android/app/profile
-/android/app/release
-
-# Widget Preview related
-.widget_preview/
-
-# FVM Version Cache
-.fvm/

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Everything that is not WinUI: data store, preferences, clipboard and
+       Win32 plumbing, the palette list model and its keyboard controller.
+       Kept UI-free so the tests can drive it headless. -->
+  <PropertyGroup>
+    <RootNamespace>Clipword.Core</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.6" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.11" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Clipword.Tests" />
+  </ItemGroup>
+</Project>

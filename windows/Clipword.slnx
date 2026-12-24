@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Clipword.Core/Clipword.Core.csproj" />
+    <Project Path="src/Clipword/Clipword.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Clipword.Tests/Clipword.Tests.csproj" />
+  </Folder>
+</Solution>
