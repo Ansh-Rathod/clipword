@@ -39,6 +39,7 @@ public sealed partial class PaletteWindow : Window, IPaletteView
     private readonly PaletteController _controller;
     private readonly Prefs _prefs;
     private readonly UiDispatcher _ui;
+    private readonly FirstFrameCloak _firstFrame;
     public nint Hwnd { get; }
 
     private ScrollViewer? _listScroll;
@@ -65,6 +66,7 @@ public sealed partial class PaletteWindow : Window, IPaletteView
         _ui = ui;
         InitializeComponent();
         Hwnd = WindowNative.GetWindowHandle(this);
+        _firstFrame = new FirstFrameCloak(this);
         ConfigureWindow();
         ApplyBackdrop();
 
@@ -124,6 +126,7 @@ public sealed partial class PaletteWindow : Window, IPaletteView
 
     public void ShowAt(PointInt32 position)
     {
+        _firstFrame.PrepareForShow();
         ApplySize();
         AppWindow.Move(position);
         _controller.PaletteWillShow();

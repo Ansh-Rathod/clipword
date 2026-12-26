@@ -23,6 +23,7 @@ public sealed partial class SettingsWindow : Window
     private readonly Prefs _prefs;
     private readonly HistoryStore _store;
     private readonly Func<Hotkey?, bool> _registerHotkey;
+    private readonly FirstFrameCloak _firstFrame;
     private SettingsSection _section;
     private IgnoreTab _ignoreTab = IgnoreTab.Apps;
     private Action<VirtualKey, Mods>? _recording;
@@ -35,6 +36,7 @@ public sealed partial class SettingsWindow : Window
         _store = store;
         _registerHotkey = registerHotkey;
         InitializeComponent();
+        _firstFrame = new FirstFrameCloak(this);
         SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
@@ -48,6 +50,7 @@ public sealed partial class SettingsWindow : Window
     public void Show(SettingsSection? section)
     {
         if (section is { } s) Select(s);
+        _firstFrame.PrepareForShow();
         Activate();
         Native.SetForegroundWindow(WindowNative.GetWindowHandle(this));
         // Open with no control focused, so a stray key can't change a setting.
