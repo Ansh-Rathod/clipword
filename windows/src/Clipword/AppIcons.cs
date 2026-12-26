@@ -49,7 +49,8 @@ public static unsafe partial class AppIcons
         if (string.IsNullOrEmpty(appId) || appId == "unknown") return null;
         if (Cache.TryGetValue(appId, out var cached)) return cached;
         ImageSource? source = null;
-        try { source = Extract(appId); } catch { }
+        try { source = Extract(appId); }
+        catch (Exception ex) { Core.Log.Debug("appicons", "app icon extraction failed", ("app", Core.LogMeta.App(appId)), ("errorType", ex.GetType().Name), ("hresult", ex.HResult)); }
         Cache[appId] = source;
         return source;
     }

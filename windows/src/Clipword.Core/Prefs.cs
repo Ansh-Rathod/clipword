@@ -101,13 +101,23 @@ public sealed class Prefs
                 else corrupt = true;
             }
         }
-        catch
+        catch (Exception ex)
         {
             corrupt = true;
+            Log.Warning("prefs.load", "prefs file could not be parsed; defaults were used", ("errorType", ex.GetType().Name));
         }
         if (corrupt)
         {
-            try { File.Copy(path, path + $".unreadable-{DateTime.Now:yyyyMMdd-HHmmss}", overwrite: false); } catch { }
+            var backup = path + $".unreadable-{DateTime.Now:yyyyMMdd-HHmmss}";
+            try
+            {
+                File.Copy(path, backup, overwrite: false);
+                Log.Warning("prefs.load", "unreadable prefs file backed up", ("backupCreated", true));
+            }
+            catch (Exception ex)
+            {
+                Log.Error("prefs.load", "unreadable prefs file could not be backed up", ex);
+            }
         }
         var prefs = new Prefs(path, root);
         prefs.SeedDefaultsOnce();
@@ -122,6 +132,7 @@ public sealed class Prefs
             if (!_root.ContainsKey("ignoredApps"))
                 _root["ignoredApps"] = ToArray(DefaultIgnoredApps);
             _root["didSetDefaultIgnoredApps"] = true;
+            Log.Debug("prefs.load", "default ignored apps seeded", ("count", DefaultIgnoredApps.Length));
         }
         Save();
     }
@@ -268,9 +279,10 @@ public sealed class Prefs
             File.WriteAllBytes(tmp, json);
             File.Move(tmp, _path, overwrite: true);
         }
-        catch
+        catch (Exception ex)
         {
             // A locked or read-only file must never crash the app.
+            Log.Error("prefs.save", "prefs file could not be saved", ex);
         }
     }
 }

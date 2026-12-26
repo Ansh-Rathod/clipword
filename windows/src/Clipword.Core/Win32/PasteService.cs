@@ -34,6 +34,7 @@ public sealed unsafe class PasteService : IPasteService
         if (pid == Native.GetCurrentProcessId()) return;
         _savedWindow = hwnd;
         TargetAppId = Native.ProcessPath(pid);
+        Log.Debug("paste.target", "paste target window saved", ("targetApp", LogMeta.App(TargetAppId)), ("hwnd", hwnd));
     }
 
     public void Paste()
@@ -41,9 +42,11 @@ public sealed unsafe class PasteService : IPasteService
         if (_simulate)
         {
             SimulatedPastes++;
+            Log.Debug("paste", "paste simulated in test mode", ("simulatedPastes", SimulatedPastes));
             return;
         }
         var target = _savedWindow;
+        Log.Debug("paste", "paste requested", ("hasTarget", target != 0), ("targetApp", LogMeta.App(TargetAppId)));
         // Give the palette a moment to hide, then restore focus and paste.
         _delay(TimeSpan.FromMilliseconds(50), () =>
         {
@@ -60,10 +63,11 @@ public sealed unsafe class PasteService : IPasteService
         var current = Native.GetCurrentThreadId();
         Native.AttachThreadInput(current, foregroundThread, true);
         Native.AttachThreadInput(current, targetThread, true);
-        Native.SetForegroundWindow(target);
-        Native.BringWindowToTop(target);
+        var foreground = Native.SetForegroundWindow(target);
+        var top = Native.BringWindowToTop(target);
         Native.AttachThreadInput(current, foregroundThread, false);
         Native.AttachThreadInput(current, targetThread, false);
+        if (!foreground || !top) Log.Warning("paste.target", "paste target window could not be fully activated", ("foreground", foreground), ("top", top), ("hwnd", target));
     }
 
     private void SendCtrlV()
@@ -88,7 +92,9 @@ public sealed unsafe class PasteService : IPasteService
         Key(Native.VK_V, false);
         Key(Native.VK_V, true);
         Key(Native.VK_CONTROL, true);
-        Native.SendInput((uint)count, inputs, sizeof(Native.INPUT));
+        var sent = Native.SendInput((uint)count, inputs, sizeof(Native.INPUT));
+        if (sent != count) Log.Error("paste", "Ctrl+V input was not fully sent", ("expected", count), ("sent", sent), ("win32Error", System.Runtime.InteropServices.Marshal.GetLastWin32Error()));
+        else Log.Debug("paste", "Ctrl+V input sent", ("inputCount", count));
         _delay(TimeSpan.FromMilliseconds(300), () => IsPasting = false);
     }
 }
@@ -110,13 +116,18 @@ public static unsafe class PasteStackHook
     {
         _onCtrlV = onCtrlV;
         if (_hook == 0) _hook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, &Proc, Native.GetModuleHandle(null), 0);
+        if (_hook == 0) Log.Error("paste.stack", "paste-stack keyboard hook could not be installed", ("win32Error", System.Runtime.InteropServices.Marshal.GetLastWin32Error()));
+        else Log.Debug("paste.stack", "paste-stack keyboard hook installed");
     }
 
     public static void Uninstall()
     {
-        if (_hook != 0) Native.UnhookWindowsHookEx(_hook);
+        if (_hook != 0 && !Native.UnhookWindowsHookEx(_hook))
+            Log.Warning("paste.stack", "paste-stack keyboard hook could not be uninstalled cleanly", ("win32Error", System.Runtime.InteropServices.Marshal.GetLastWin32Error()));
+        var wasInstalled = _hook != 0;
         _hook = 0;
         _onCtrlV = null;
+        if (wasInstalled) Log.Debug("paste.stack", "paste-stack keyboard hook uninstalled");
     }
 
     [System.Runtime.InteropServices.UnmanagedCallersOnly]
@@ -158,7 +169,7 @@ public static class LaunchAtLogin
         }
         catch (Exception ex)
         {
-            Log.Error("launch at login", ex);
+            Log.Error("startup.login", "launch-at-login setting could not be changed", ex, ("enabled", enabled));
         }
     }
 
@@ -171,7 +182,11 @@ public static class LaunchAtLogin
                 using var key = Registry.CurrentUser.OpenSubKey(KeyPath);
                 return key?.GetValue(ValueName) is string;
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                Log.Warning("startup.login", "launch-at-login state could not be read", ("errorType", ex.GetType().Name), ("hresult", ex.HResult));
+                return false;
+            }
         }
     }
 }

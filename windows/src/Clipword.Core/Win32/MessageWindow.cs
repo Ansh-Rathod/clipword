@@ -49,6 +49,8 @@ public sealed unsafe class MessageWindow : IDisposable
         }
         Handle = Native.CreateWindowEx(0, className, "Clipword", 0, 0, 0, 0, 0, Native.HWND_MESSAGE, 0, instance, 0);
         _taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
+        if (Handle == 0) Log.Error("messagewindow", "message-only window could not be created", ("className", className));
+        else Log.Debug("messagewindow", "message-only window created", ("className", className));
     }
 
     /// <summary>Asks an already running Clipword (same class name) to show its palette.</summary>
@@ -62,13 +64,18 @@ public sealed unsafe class MessageWindow : IDisposable
 
     public void StartClipboardListener()
     {
-        if (!_listening) _listening = Native.AddClipboardFormatListener(Handle);
+        if (_listening) return;
+        _listening = Native.AddClipboardFormatListener(Handle);
+        if (_listening) Log.Info("messagewindow.clipboard", "clipboard listener started");
+        else Log.Warning("messagewindow.clipboard", "clipboard listener could not be started");
     }
 
     public void StopClipboardListener()
     {
-        if (_listening) Native.RemoveClipboardFormatListener(Handle);
+        if (_listening && !Native.RemoveClipboardFormatListener(Handle))
+            Log.Warning("messagewindow.clipboard", "clipboard listener could not be removed cleanly");
         _listening = false;
+        Log.Debug("messagewindow.clipboard", "clipboard listener stopped");
     }
 
     /// <summary>Registers the open-Clipword hotkey. Returns false when another app already owns that combination.</summary>
@@ -81,7 +88,9 @@ public sealed unsafe class MessageWindow : IDisposable
         if (key.Mods.HasFlag(Mods.Alt)) mods |= Native.MOD_ALT;
         if (key.Mods.HasFlag(Mods.Shift)) mods |= Native.MOD_SHIFT;
         if (key.Mods.HasFlag(Mods.Win)) mods |= Native.MOD_WIN;
-        return Native.RegisterHotKey(Handle, HotkeyId, mods, (uint)key.VirtualKey);
+        var registered = Native.RegisterHotKey(Handle, HotkeyId, mods, (uint)key.VirtualKey);
+        Log.Debug("messagewindow.hotkey", registered ? "global hotkey registered" : "global hotkey registration failed", ("shortcut", key.ToString()), ("virtualKey", key.VirtualKey), ("mods", key.Mods.ToString()));
+        return registered;
     }
 
     public void UnregisterHotkey() => Native.UnregisterHotKey(Handle, HotkeyId);
@@ -94,6 +103,7 @@ public sealed unsafe class MessageWindow : IDisposable
         {
             const uint IMAGE_ICON = 1, LR_LOADFROMFILE = 0x10;
             _trayIcon = Native.LoadImage(0, iconPath, IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
+            if (_trayIcon == 0) Log.Warning("messagewindow.tray", "tray icon image could not be loaded");
             _tooltip = tooltip;
         }
         AddTray();
@@ -113,6 +123,7 @@ public sealed unsafe class MessageWindow : IDisposable
         _trayAdded = Native.Shell_NotifyIcon(NIM_ADD, &data);
         data.uVersion = 4; // NOTIFYICON_VERSION_4
         Native.Shell_NotifyIcon(NIM_SETVERSION, &data);
+        if (!_trayAdded) Log.Warning("messagewindow.tray", "tray icon could not be added");
     }
 
     private Native.NOTIFYICONDATAW TrayData() => new()
@@ -158,9 +169,11 @@ public sealed unsafe class MessageWindow : IDisposable
             switch (msg)
             {
                 case Native.WM_CLIPBOARDUPDATE:
+                    Log.Debug("messagewindow.clipboard", "clipboard update message received");
                     self.ClipboardChanged?.Invoke();
                     return 0;
                 case Native.WM_HOTKEY when wParam == HotkeyId:
+                    Log.Debug("messagewindow.hotkey", "global hotkey pressed");
                     self.HotkeyPressed?.Invoke();
                     return 0;
                 case TrayCallback:
@@ -171,12 +184,14 @@ public sealed unsafe class MessageWindow : IDisposable
                     }
                     return 0;
                 case ShowMessage:
+                    Log.Info("messagewindow.instance", "show request received from another instance");
                     self.ShowRequested?.Invoke();
                     return 0;
             }
             if (msg == self._taskbarCreated && self._trayIcon != 0)
             {
                 // Explorer restarted: the tray icon must be added again.
+                Log.Warning("messagewindow.tray", "Explorer restarted; re-adding tray icon");
                 self.AddTray();
                 return 0;
             }
@@ -190,36 +205,12 @@ public sealed unsafe class MessageWindow : IDisposable
 
     public void Dispose()
     {
+        Log.Debug("messagewindow", "message-only window disposing");
         StopClipboardListener();
         UnregisterHotkey();
         RemoveTrayIcon();
         if (_trayIcon != 0) Native.DestroyIcon(_trayIcon);
         Native.DestroyWindow(Handle);
         _instance = null;
-    }
-}
-
-/// <summary>Tiny append-only log in the data folder (errors only), so failures in the field can be diagnosed.</summary>
-public static class Log
-{
-    private static readonly object Gate = new();
-
-    public static void Error(string context, Exception ex) => Write($"ERROR {context}: {ex}");
-
-    public static void Info(string message) => Write("INFO " + message);
-
-    private static void Write(string line)
-    {
-        try
-        {
-            lock (Gate)
-            {
-                var path = Path.Combine(AppEnvironment.DataDirectory, "clipword.log");
-                var info = new FileInfo(path);
-                if (info.Exists && info.Length > 512 * 1024) File.Move(path, path + ".old", overwrite: true);
-                File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}\n");
-            }
-        }
-        catch { }
     }
 }

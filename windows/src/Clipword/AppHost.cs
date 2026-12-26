@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Clipword.Core;
 using Clipword.Core.Win32;
@@ -35,8 +36,11 @@ public sealed class AppHost
 
     public void Start()
     {
+        var started = Stopwatch.GetTimestamp();
         var test = AppEnvironment.TestMode;
+        Log.Info("app.lifecycle", "application host starting", ("testMode", test), ("background", Program.Background));
         _prefs = Prefs.Load(AppEnvironment.PrefsPath);
+        Log.Debug("app.lifecycle", "preferences loaded", ("testMode", test));
         // Test runs get a private clipboard and never inject keystrokes.
         _clipboard = test ? new MemoryClipboard() : new WinClipboard();
         _paster = new PasteService(simulate: test, (delay, action) => _ui.Delay(delay, action));
@@ -68,7 +72,7 @@ public sealed class AppHost
             _messages.ClipboardChanged += OnClipboardChanged;
             _messages.StartClipboardListener();
             if (!_messages.RegisterHotkey(Hotkey.Parse(_prefs.OpenShortcut)))
-                Log.Info($"hotkey {_prefs.OpenShortcut} is taken by another app");
+                Log.Warning("app.hotkey", "open shortcut is already registered by another app", ("shortcut", _prefs.OpenShortcut));
         }
 
         _store.ImageAdded += RecognizeText;
@@ -81,12 +85,22 @@ public sealed class AppHost
         _retentionTimer.Tick += (_, _) => _store.PruneByRetention();
         _retentionTimer.Start();
 
+        Log.Info("app.lifecycle", "application host started",
+            ("items", _store.Items.Count), ("bookmarks", _store.Bookmarks.Count), ("folders", _store.Folders.Count),
+            ("testMode", test), ("durationMs", Stopwatch.GetElapsedTime(started).TotalMilliseconds));
         if (AppEnvironment.E2EScript is { Length: > 0 } results)
+        {
+            Log.Info("app.lifecycle", "E2E driver starting", ("resultsFile", true));
             new E2EDriver(this, results).Run();
+        }
         else if (!Program.Background)
+        {
             ShowPalette();
+        }
         else
+        {
             ScheduleTrim();
+        }
     }
 
     /// <summary>Opens Storage.sqlite as it is. If that fails, the user decides; files are only ever moved to a backup folder.</summary>
@@ -99,16 +113,25 @@ public sealed class AppHost
         }
         catch (Exception ex)
         {
-            Log.Error("open store", ex);
-            if (AppEnvironment.TestMode) return false; // test runs never prompt or touch files
+            Log.Error("app.store", "history database could not be opened", ex);
+            if (AppEnvironment.TestMode)
+            {
+                Log.Warning("app.store", "test mode is exiting instead of repairing the store");
+                return false; // test runs never prompt or touch files
+            }
             const uint MB_YESNO = 0x4, MB_ICONWARNING = 0x30, IDYES = 6;
             var answer = Native.MessageBox(0,
                 $"Clipword couldn't open its history database:\n{ex.Message}\n\n" +
                 "Move the current database into a backup folder and start with an empty history?\n" +
                 "Nothing is deleted. Choose No to quit and leave the files as they are.",
                 "Clipword", MB_YESNO | MB_ICONWARNING);
-            if (answer != IDYES) return false;
+            if (answer != IDYES)
+            {
+                Log.Warning("app.store", "user chose not to move the unreadable database aside");
+                return false;
+            }
             var backup = Path.Combine(AppEnvironment.DataDirectory, "Backup-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
+            Log.Warning("app.store", "moving unreadable database files into a backup folder", ("backupFolder", Path.GetFileName(backup)));
             Directory.CreateDirectory(backup);
             foreach (var suffix in new[] { "", "-wal", "-shm" })
             {
@@ -116,6 +139,7 @@ public sealed class AppHost
                 if (File.Exists(file)) File.Move(file, Path.Combine(backup, Path.GetFileName(file)));
             }
             _store = new HistoryStore(AppEnvironment.StorePath, _prefs, _clipboard, _paster);
+            Log.Warning("app.store", "unreadable database moved aside; started with an empty history", ("backupFolder", Path.GetFileName(backup)));
             return true;
         }
     }
@@ -124,20 +148,52 @@ public sealed class AppHost
 
     private void OnClipboardChanged()
     {
+        var started = Stopwatch.GetTimestamp();
         ClipboardCapture capture;
         try { capture = WinClipboard.Capture(); }
-        catch (Exception ex) { Log.Error("capture", ex); return; }
-        if (capture.Snapshot is not { } snapshot) return;
-        if (IgnoreRules.ShouldIgnore(_prefs, capture.Formats, capture.SourceApp, snapshot.PlainText, capture.HasMarker)) return;
-        if (!IgnoreRules.ShouldSave(_prefs, snapshot)) return;
+        catch (Exception ex) { Log.Error("clipboard.capture", "clipboard capture failed", ex); return; }
+
+        var sourceApp = LogMeta.App(capture.SourceApp);
+        var captureMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (capture.Snapshot is not { } snapshot)
+        {
+            Log.Debug("clipboard.capture", "clipboard change had no supported payload",
+                ("formats", capture.Formats.Count), ("hasMarker", capture.HasMarker), ("sourceApp", sourceApp), ("durationMs", captureMs));
+            return;
+        }
+        var metadata = LogMeta.Snapshot(snapshot);
+        if (IgnoreRules.ShouldIgnore(_prefs, capture.Formats, capture.SourceApp, snapshot.PlainText, capture.HasMarker))
+        {
+            Log.Debug("clipboard.ignore", "clipboard item ignored",
+                [.. metadata, ("formats", capture.Formats.Count), ("hasMarker", capture.HasMarker), ("sourceApp", sourceApp)]);
+            return;
+        }
+        if (!IgnoreRules.ShouldSave(_prefs, snapshot))
+        {
+            Log.Debug("clipboard.ignore", "clipboard item type is disabled in settings", [.. metadata, ("sourceApp", sourceApp)]);
+            return;
+        }
         if (capture.PendingDib is { } dib)
         {
             // DIB → PNG is the slow part; do it off the UI thread.
+            Log.Debug("clipboard.image", "image conversion queued", ("dibBytes", dib.Length), ("sourceApp", sourceApp));
+            var conversionStarted = Stopwatch.GetTimestamp();
             _ui.Background(_ => { WinClipboard.CompleteImage(snapshot, dib); return snapshot; },
-                s => { if (s.ImageData is not null) _store.Add(s, capture.SourceApp, capture.Formats); },
+                s =>
+                {
+                    if (s.ImageData is null)
+                    {
+                        Log.Warning("clipboard.image", "image conversion produced no PNG", ("dibBytes", dib.Length), ("sourceApp", sourceApp));
+                        return;
+                    }
+                    Log.Debug("clipboard.image", "image conversion completed",
+                        ("dibBytes", dib.Length), ("pngBytes", s.ImageData.Length), ("durationMs", Stopwatch.GetElapsedTime(conversionStarted).TotalMilliseconds));
+                    _store.Add(s, capture.SourceApp, capture.Formats);
+                },
                 CancellationToken.None);
             return;
         }
+        Log.Debug("clipboard.capture", "clipboard capture accepted", [.. metadata, ("sourceApp", sourceApp), ("durationMs", captureMs)]);
         _store.Add(snapshot, capture.SourceApp, capture.Formats);
     }
 
@@ -145,11 +201,25 @@ public sealed class AppHost
     {
         try
         {
-            if (_store.LoadImageData(item.Id) is not { } png) return;
+            if (_store.LoadImageData(item.Id) is not { } png)
+            {
+                Log.Warning("ocr", "image data was missing for OCR", ("id", item.Id));
+                return;
+            }
+            var started = Stopwatch.GetTimestamp();
+            Log.Debug("ocr", "image text recognition started", ("id", item.Id), ("imageBytes", png.Length));
             var text = await OcrService.RecognizeAsync(png);
-            if (!string.IsNullOrWhiteSpace(text)) _store.SetRecognizedText(item, text);
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                _store.SetRecognizedText(item, text);
+                Log.Info("ocr", "image text recognized", ("id", item.Id), ("chars", text.Length), ("durationMs", Stopwatch.GetElapsedTime(started).TotalMilliseconds));
+            }
+            else
+            {
+                Log.Debug("ocr", "image text recognition found no text", ("id", item.Id), ("imageBytes", png.Length), ("durationMs", Stopwatch.GetElapsedTime(started).TotalMilliseconds));
+            }
         }
-        catch (Exception ex) { Log.Error("ocr", ex); }
+        catch (Exception ex) { Log.Error("ocr", "image text recognition failed", ex, ("id", item.Id)); }
     }
 
     /// <summary>The low-level keyboard hook only exists while the paste stack has items.</summary>
@@ -173,6 +243,7 @@ public sealed class AppHost
 
     private void OnPrefChanged(string key)
     {
+        Log.Debug("prefs.change", "preference changed", ("key", key), ("value", PrefLogValue(key)));
         switch (key)
         {
             case "launchAtLogin":
@@ -189,22 +260,59 @@ public sealed class AppHost
         }
     }
 
+    private object? PrefLogValue(string key) => key switch
+    {
+        "launchAtLogin" => _prefs.LaunchAtLogin,
+        "pasteAutomatically" => _prefs.PasteAutomatically,
+        "pasteWithoutFormatting" => _prefs.PasteWithoutFormatting,
+        "searchMode" => _prefs.SearchMode.ToString(),
+        "popupPosition" => _prefs.PopupPosition.ToString(),
+        "pinPosition" => _prefs.PinPosition.ToString(),
+        "saveText" => _prefs.SaveText,
+        "saveImages" => _prefs.SaveImages,
+        "saveFiles" => _prefs.SaveFiles,
+        "loadLinkPreviews" => _prefs.LoadLinkPreviews,
+        "historySize" => _prefs.HistorySize,
+        "historyRetention" => _prefs.HistoryRetention.ToString(),
+        "sortOrder" => _prefs.SortOrder.ToString(),
+        "allowedAppsOnly" => _prefs.AllowedAppsOnly,
+        "ignoreEvents" => _prefs.IgnoreEvents,
+        "clearOnQuit" => _prefs.ClearOnQuit,
+        "clearSystemClipboard" => _prefs.ClearSystemClipboard,
+        "openShortcut" => _prefs.OpenShortcut,
+        "windowBackdrop" => _prefs.WindowBackdrop.ToString(),
+        "paletteOpacity" => _prefs.PaletteOpacity,
+        "ignoredApps" => _prefs.IgnoredApps.Count + " entries",
+        "ignoredPasteboardTypes" => _prefs.IgnoredPasteboardTypes.Count + " entries",
+        "ignoredRegexPatterns" => _prefs.IgnoredRegexPatterns.Count + " entries",
+        "collapsedFolderIDs" => _prefs.CollapsedFolderIDs.Count + " entries",
+        _ => "updated",
+    };
+
     private bool RegisterHotkey(Hotkey? hotkey)
     {
-        if (AppEnvironment.TestMode) return true; // test runs never take a global hotkey
-        return _messages.RegisterHotkey(hotkey);
+        if (AppEnvironment.TestMode)
+        {
+            Log.Debug("app.hotkey", "test mode skipped global hotkey registration", ("shortcut", hotkey?.ToString()));
+            return true; // test runs never take a global hotkey
+        }
+        var registered = _messages.RegisterHotkey(hotkey);
+        if (!registered) Log.Warning("app.hotkey", "shortcut is already registered by another app", ("shortcut", hotkey?.ToString()));
+        return registered;
     }
 
     // MARK: Palette
 
     public void TogglePalette()
     {
+        Log.Debug("palette.window", "palette toggle requested", ("currentlyVisible", _palette.IsShowing));
         if (_palette.IsShowing) HidePalette();
         else ShowPalette();
     }
 
     public void ShowPalette()
     {
+        Log.Debug("palette.window", "palette showing", ("items", _store.Items.Count), ("displayed", _store.DisplayedItems.Count));
         _trimTimer?.Dispose();
         _trimTimer = null;
         _paster.SaveForeground(_palette.Hwnd);
@@ -214,6 +322,7 @@ public sealed class AppHost
     public void HidePalette()
     {
         if (!_palette.IsShowing) return;
+        Log.Debug("palette.window", "palette hiding");
         SavePosition();
         _palette.HidePanel();
         ScheduleTrim();
@@ -226,10 +335,20 @@ public sealed class AppHost
         _trimTimer = _ui.Delay(TimeSpan.FromSeconds(2), () =>
         {
             _trimTimer = null;
-            if (_palette.IsShowing || _settings is not null) return;
+            if (_palette.IsShowing || _settings is not null)
+            {
+                Log.Debug("memory", "working-set trim skipped because a window is visible", ("paletteVisible", _palette.IsShowing), ("settingsOpen", _settings is not null));
+                return;
+            }
+            using var process = Process.GetCurrentProcess();
+            var before = process.WorkingSet64;
+            var managedBefore = GC.GetTotalMemory(false);
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
             Native.TrimWorkingSet();
+            process.Refresh();
+            Log.Debug("memory", "working-set trim completed",
+                ("beforeMb", before / 1048576.0), ("afterMb", process.WorkingSet64 / 1048576.0), ("managedBeforeMb", managedBefore / 1048576.0), ("managedAfterMb", GC.GetTotalMemory(false) / 1048576.0));
         });
     }
 
@@ -296,12 +415,19 @@ public sealed class AppHost
     public void ShowSettings(SettingsSection? section)
     {
         HidePalette();
+        var created = _settings is null;
         if (_settings is null)
         {
             _settings = new SettingsWindow(_prefs, _store, RegisterHotkey);
             // Closed rather than kept hidden: the settings window is rarely open and costs memory.
-            _settings.Closed += (_, _) => { _settings = null; ScheduleTrim(); };
+            _settings.Closed += (_, _) =>
+            {
+                Log.Debug("settings.window", "settings window closed");
+                _settings = null;
+                ScheduleTrim();
+            };
         }
+        Log.Debug("settings.window", "settings window showing", ("created", created), ("section", section?.ToString() ?? "current"));
         _settings.Show(section);
     }
 
@@ -309,14 +435,19 @@ public sealed class AppHost
 
     public void Quit()
     {
-        if (_quitting) return;
+        if (_quitting)
+        {
+            Log.Debug("app.lifecycle", "duplicate quit request ignored");
+            return;
+        }
         _quitting = true;
+        Log.Info("app.lifecycle", "application quitting", ("clearOnQuit", _prefs.ClearOnQuit), ("clearSystemClipboard", _prefs.ClearSystemClipboard));
         try
         {
             if (_prefs.ClearOnQuit) _store.Clear(unpinnedOnly: false);
             if (_prefs.ClearSystemClipboard) _clipboard.Clear();
         }
-        catch (Exception ex) { Log.Error("quit", ex); }
+        catch (Exception ex) { Log.Error("app.lifecycle", "quit-time cleanup failed", ex); }
         PasteStackHook.Uninstall();
         _retentionTimer?.Stop();
         _messages.StopClipboardListener();
@@ -324,6 +455,8 @@ public sealed class AppHost
         _messages.RemoveTrayIcon();
         _settings?.Close();
         _store.Dispose();
+        Log.Info("app.lifecycle", "application shutdown complete");
+        Log.Flush();
         Application.Current.Exit();
     }
 }

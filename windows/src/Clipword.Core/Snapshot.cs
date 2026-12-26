@@ -118,9 +118,9 @@ public sealed class Snapshot
                 switch (prop.Name)
                 {
                     case "plainText" when v.ValueKind == JsonValueKind.String: snapshot.PlainText = v.GetString(); break;
-                    case "rtfData" when v.ValueKind == JsonValueKind.String: snapshot.RtfData = Blob(v); break;
-                    case "htmlData" when v.ValueKind == JsonValueKind.String: snapshot.HtmlData = Blob(v); break;
-                    case "imageData" when v.ValueKind == JsonValueKind.String: snapshot.ImageData = Blob(v); break;
+                    case "rtfData" when v.ValueKind == JsonValueKind.String: snapshot.RtfData = Blob(v, "rtfData"); break;
+                    case "htmlData" when v.ValueKind == JsonValueKind.String: snapshot.HtmlData = Blob(v, "htmlData"); break;
+                    case "imageData" when v.ValueKind == JsonValueKind.String: snapshot.ImageData = Blob(v, "imageData"); break;
                     case "fileURLs" when v.ValueKind == JsonValueKind.Array: snapshot.FileURLs = Strings(v); break;
                     case "pasteboardTypes" when v.ValueKind == JsonValueKind.Array: snapshot.PasteboardTypes = Strings(v); break;
                     case "contentType" when v.ValueKind == JsonValueKind.String: snapshot.ContentType = ModelLabels.ParseContentType(v.GetString()); break;
@@ -129,15 +129,21 @@ public sealed class Snapshot
             }
             return snapshot;
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Warning("snapshot.decode", "clipboard payload could not be decoded", ("bytes", data.Length), ("errorType", ex.GetType().Name));
             return null;
         }
     }
 
-    private static byte[]? Blob(JsonElement v)
+    private static byte[]? Blob(JsonElement v, string field)
     {
-        try { return Convert.FromBase64String(v.GetString()!); } catch { return null; }
+        try { return Convert.FromBase64String(v.GetString()!); }
+        catch (Exception ex)
+        {
+            Log.Warning("snapshot.decode", "clipboard payload field was not valid base64", ("field", field), ("encodedChars", v.GetString()?.Length ?? 0), ("errorType", ex.GetType().Name));
+            return null;
+        }
     }
 
     private static List<string> Strings(JsonElement v)

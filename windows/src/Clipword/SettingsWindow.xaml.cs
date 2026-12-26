@@ -442,7 +442,8 @@ public sealed partial class SettingsWindow : Window
         var open = new Button { Content = "Open folder" };
         open.Click += (_, _) =>
         {
-            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppEnvironment.DataDirectory) { UseShellExecute = true }); } catch { }
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppEnvironment.DataDirectory) { UseShellExecute = true }); }
+            catch (Exception ex) { Core.Log.Warning("settings.data", "data folder could not be opened", ("errorType", ex.GetType().Name), ("hresult", ex.HResult)); }
         };
         Card("Data folder", AppEnvironment.DataDirectory, open, "");
     }

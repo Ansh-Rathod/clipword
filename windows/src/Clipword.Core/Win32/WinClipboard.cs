@@ -117,7 +117,11 @@ public sealed unsafe class WinClipboard : IClipboardService
     {
         var owner = Native.GetClipboardOwner();
         var source = Native.ProcessPathForWindow(owner) ?? Native.ProcessPathForWindow(Native.GetForegroundWindow());
-        if (!Open()) return new ClipboardCapture { Formats = [], SourceApp = source };
+        if (!Open())
+        {
+            Log.Warning("clipboard.capture", "clipboard could not be opened after retries", ("sourceApp", LogMeta.App(source)));
+            return new ClipboardCapture { Formats = [], SourceApp = source };
+        }
         try
         {
             var ids = new List<uint>();
@@ -227,8 +231,9 @@ public sealed unsafe class WinClipboard : IClipboardService
             dib.CopyTo(bmp, 14);
             return Task.Run(() => ImageCodec.Reencode(bmp, BitmapEncoder.PngEncoderId)).GetAwaiter().GetResult();
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Warning("clipboard.image", "DIB image could not be converted to PNG", ("errorType", ex.GetType().Name), ("hresult", ex.HResult), ("dibBytes", dib.Length));
             return null;
         }
     }
@@ -241,7 +246,11 @@ public sealed unsafe class WinClipboard : IClipboardService
         byte[]? dib = null;
         if (!withoutFormatting && snapshot.ContentType == ContentType.Image && snapshot.ImageData is { } image)
             dib = PngToDib(image);
-        if (!Open()) return;
+        if (!Open())
+        {
+            Log.Warning("clipboard.write", "clipboard could not be opened for writing", [.. LogMeta.Snapshot(snapshot), ("withoutFormatting", withoutFormatting)]);
+            return;
+        }
         try
         {
             Native.EmptyClipboard();
@@ -281,24 +290,43 @@ public sealed unsafe class WinClipboard : IClipboardService
         {
             Native.CloseClipboard();
         }
+        Log.Debug("clipboard.write", "snapshot written to clipboard", [.. LogMeta.Snapshot(snapshot), ("withoutFormatting", withoutFormatting)]);
     }
 
     public void Clear()
     {
-        if (!Open()) return;
+        if (!Open())
+        {
+            Log.Warning("clipboard.write", "clipboard could not be opened for clearing");
+            return;
+        }
         Native.EmptyClipboard();
         Native.CloseClipboard();
+        Log.Debug("clipboard.write", "system clipboard cleared");
     }
 
     private static void SetData(uint format, ReadOnlySpan<byte> bytes)
     {
         var handle = Native.GlobalAlloc(Native.GMEM_MOVEABLE, (nuint)Math.Max(1, bytes.Length));
-        if (handle == 0) return;
+        if (handle == 0)
+        {
+            Log.Warning("clipboard.write", "clipboard memory allocation failed", ("format", format), ("bytes", bytes.Length), ("win32Error", Marshal.GetLastWin32Error()));
+            return;
+        }
         var ptr = Native.GlobalLock(handle);
-        if (ptr is null) { Native.GlobalFree(handle); return; }
+        if (ptr is null)
+        {
+            Log.Warning("clipboard.write", "clipboard memory could not be locked", ("format", format), ("bytes", bytes.Length), ("win32Error", Marshal.GetLastWin32Error()));
+            Native.GlobalFree(handle);
+            return;
+        }
         bytes.CopyTo(new Span<byte>(ptr, bytes.Length));
         Native.GlobalUnlock(handle);
-        if (Native.SetClipboardData(format, handle) == 0) Native.GlobalFree(handle);
+        if (Native.SetClipboardData(format, handle) == 0)
+        {
+            Log.Warning("clipboard.write", "clipboard data could not be set", ("format", format), ("bytes", bytes.Length), ("win32Error", Marshal.GetLastWin32Error()));
+            Native.GlobalFree(handle);
+        }
     }
 
     private static void SetText(string text)
@@ -348,8 +376,9 @@ public sealed unsafe class WinClipboard : IClipboardService
             var (bmp, _, _) = Task.Run(() => ImageCodec.Reencode(image, BitmapEncoder.BmpEncoderId, ignoreAlpha: true)).GetAwaiter().GetResult();
             return bmp.Length > 14 ? bmp[14..] : null;
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Warning("clipboard.image", "PNG image could not be converted to DIB", ("errorType", ex.GetType().Name), ("hresult", ex.HResult), ("pngBytes", image.Length));
             return null;
         }
     }

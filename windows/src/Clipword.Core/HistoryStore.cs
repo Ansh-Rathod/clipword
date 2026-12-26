@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Microsoft.Data.Sqlite;
 
@@ -70,6 +71,8 @@ public sealed class HistoryStore : IDisposable
 
     public HistoryStore(string databasePath, Prefs prefs, IClipboardService clipboard, IPasteService paster, Func<DateTime>? now = null)
     {
+        var started = Stopwatch.GetTimestamp();
+        Log.Debug("store.open", "opening history database", ("fileName", Path.GetFileName(databasePath)));
         SQLitePCL.Batteries_V2.Init();
         DatabasePath = databasePath;
         _prefs = prefs;
@@ -86,6 +89,9 @@ public sealed class HistoryStore : IDisposable
             Exec("PRAGMA synchronous = NORMAL;");
             CreateSchemaIfMissing();
             Reload();
+            Log.Info("store.open", "history database ready",
+                ("items", Items.Count), ("bookmarks", Bookmarks.Count), ("folders", Folders.Count),
+                ("databaseBytes", DatabaseBytes), ("durationMs", Stopwatch.GetElapsedTime(started).TotalMilliseconds));
         }
         catch
         {
@@ -97,7 +103,9 @@ public sealed class HistoryStore : IDisposable
 
     public void Dispose()
     {
-        try { Exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { }
+        Log.Debug("store.open", "closing history database", ("items", Items.Count), ("bookmarks", Bookmarks.Count));
+        try { Exec("PRAGMA wal_checkpoint(TRUNCATE);"); }
+        catch (Exception ex) { Log.Warning("store.open", "WAL checkpoint failed during close", ("errorType", ex.GetType().Name), ("hresult", ex.HResult)); }
         _db.Dispose();
     }
 
@@ -220,8 +228,10 @@ public sealed class HistoryStore : IDisposable
         SortItems();
         LoadBookmarks();
         LoadFolders();
-        MigrateLegacyBookmarks();
+        var legacyBookmarks = MigrateLegacyBookmarks();
         ApplyFilters();
+        Log.Debug("store.open", "history lists reloaded",
+            ("items", Items.Count), ("bookmarks", Bookmarks.Count), ("folders", Folders.Count), ("legacyBookmarksMigrated", legacyBookmarks));
     }
 
     private void LoadBookmarks()
@@ -270,16 +280,20 @@ public sealed class HistoryStore : IDisposable
     }
 
     /// <summary>History rows flagged bookmarked by older builds get their bookmark copy.</summary>
-    private void MigrateLegacyBookmarks()
+    private int MigrateLegacyBookmarks()
     {
+        var migrated = 0;
         foreach (var item in Items)
         {
             if (!item.IsBookmarked) continue;
             var data = LoadContentData(item.Id);
             if (data is null || FindBookmarkId(data) is not null) continue;
             InsertBookmark(item, data, folderId: null);
+            migrated++;
         }
         LoadBookmarks();
+        if (migrated > 0) Log.Info("store.open", "legacy bookmark rows migrated", ("count", migrated));
+        return migrated;
     }
 
     // MARK: Blobs and activity (on demand)
@@ -314,7 +328,8 @@ public sealed class HistoryStore : IDisposable
             long bytes = 0;
             foreach (var suffix in new[] { "", "-wal", "-shm" })
             {
-                try { var info = new FileInfo(DatabasePath + suffix); if (info.Exists) bytes += info.Length; } catch { }
+                try { var info = new FileInfo(DatabasePath + suffix); if (info.Exists) bytes += info.Length; }
+                catch (Exception ex) { Log.Debug("store.size", "database file size could not be read", ("suffix", suffix.Length == 0 ? "main" : suffix), ("errorType", ex.GetType().Name)); }
             }
             return bytes;
         }
@@ -367,6 +382,9 @@ public sealed class HistoryStore : IDisposable
     {
         _filtered = items;
         ListRevision++;
+        Log.Debug("store.filter", "filtered history committed",
+            ("shown", items.Count), ("total", Items.Count), ("revision", ListRevision), ("queryChars", SearchQuery.Length),
+            ("category", ActiveCategory?.Raw()), ("appFilter", ActiveAppId is not null), ("timeFilter", TimeFilter.IsActive));
         ListChanged?.Invoke();
     }
 
@@ -442,6 +460,7 @@ public sealed class HistoryStore : IDisposable
                 ("$t", ToUnix(now)), ("$c", existing.CopyCount), ("$id", existing.Id));
             RecordEvent(EventKind.Copied, existing, appId);
             RefreshWithoutFetch();
+            Log.Debug("store.add", "duplicate clipboard item bumped", [.. LogMeta.Clip(existing), ("copies", existing.CopyCount)]);
             return existing;
         }
 
@@ -477,6 +496,7 @@ public sealed class HistoryStore : IDisposable
         var removed = Prune();
         RefreshWithoutFetch(removed);
         if (item.ContentType == ContentType.Image) ImageAdded?.Invoke(item);
+        Log.Info("store.add", "clipboard item stored", [.. LogMeta.Clip(item), ("pruned", removed.Count), ("formats", formats?.Count ?? snapshot.PasteboardTypes?.Count ?? 0)]);
         return item;
     }
 
@@ -516,6 +536,7 @@ public sealed class HistoryStore : IDisposable
         Exec("UPDATE history SET title = $t, plainText = $t, wordCount = $w, lineCount = $l, charCount = $c, readingTimeSeconds = $r WHERE id = $id",
             ("$t", text), ("$w", m.WordCount), ("$l", m.LineCount), ("$c", m.CharCount), ("$r", m.ReadingTimeSeconds), ("$id", item.Id));
         RefreshWithoutFetch();
+        Log.Debug("store.ocr", "recognized image text stored", ("id", item.Id), ("chars", m.CharCount), ("words", m.WordCount));
     }
 
     // MARK: Pruning
@@ -527,6 +548,7 @@ public sealed class HistoryStore : IDisposable
         if (limit <= 0) return [];
         var removable = Items.Where(i => !i.IsPinned).OrderByDescending(i => i.LastCopiedAt).Skip(limit).Select(i => i.Id).ToList();
         DeleteRows(removable);
+        if (removable.Count > 0) Log.Info("store.prune", "history size cap pruned items", ("removed", removable.Count), ("limit", limit));
         return removable;
     }
 
@@ -538,6 +560,7 @@ public sealed class HistoryStore : IDisposable
         if (removable.Count == 0) return;
         DeleteRows(removable);
         RefreshWithoutFetch(removable);
+        Log.Info("store.prune", "retention pruned items", ("removed", removable.Count), ("retention", _prefs.HistoryRetention.ToString()));
     }
 
     /// <summary>Applies a changed history-size preference.</summary>
@@ -580,7 +603,11 @@ public sealed class HistoryStore : IDisposable
     /// <summary>Copies a history clip back to the clipboard, and pastes it into the previous app when asked.</summary>
     public void Select(HistoryItem item, bool paste, bool withoutFormatting = false)
     {
-        if (Snapshot.Decode(LoadContentData(item.Id)) is not { } snapshot) return;
+        if (Snapshot.Decode(LoadContentData(item.Id)) is not { } snapshot)
+        {
+            Log.Warning("store.action", "history item could not be decoded for selection", ("id", item.Id), ("contentType", item.ContentType.Raw()));
+            return;
+        }
         var strip = withoutFormatting || _prefs.PasteWithoutFormatting;
         // Unformatted writes carry no Clipword marker: skip the next monitor tick so this isn't counted twice.
         _prefs.IgnoreNextEvent = true;
@@ -609,15 +636,23 @@ public sealed class HistoryStore : IDisposable
             Publish(ActionKind.Copied, item.Id);
         }
         RefreshWithoutFetch();
+        Log.Info("store.action", paste ? "history item copied and pasted" : "history item copied",
+            [.. LogMeta.Clip(item), ("withoutFormatting", strip), ("paste", paste), ("targetApp", LogMeta.App(target))]);
     }
 
     public void SelectBookmark(BookmarkItem item, bool paste, bool withoutFormatting = false)
     {
-        if (Snapshot.Decode(LoadBookmarkContentData(item.Id)) is not { } snapshot) return;
+        if (Snapshot.Decode(LoadBookmarkContentData(item.Id)) is not { } snapshot)
+        {
+            Log.Warning("store.action", "bookmark could not be decoded for selection", ("id", item.Id), ("contentType", item.ContentType.Raw()));
+            return;
+        }
         var strip = withoutFormatting || _prefs.PasteWithoutFormatting;
         _prefs.IgnoreNextEvent = true;
         _clipboard.Write(snapshot, strip);
         if (paste) _paster.Paste();
+        Log.Info("store.action", paste ? "bookmark copied and pasted" : "bookmark copied",
+            [.. LogMeta.Clip(item), ("withoutFormatting", strip), ("paste", paste)]);
     }
 
     public void UpdateContent(HistoryItem item, string content)
@@ -641,6 +676,7 @@ public sealed class HistoryStore : IDisposable
             ("$data", data), ("$text", content), ("$title", item.Title), ("$cat", item.Category.Raw()),
             ("$w", m.WordCount), ("$l", m.LineCount), ("$c", m.CharCount), ("$r", m.ReadingTimeSeconds), ("$id", item.Id));
         RefreshWithoutFetch();
+        Log.Debug("store.action", "history item edited", [.. LogMeta.Clip(item), ("newChars", m.CharCount)]);
     }
 
     public void TogglePin(HistoryItem item)
@@ -649,12 +685,17 @@ public sealed class HistoryStore : IDisposable
         Exec("UPDATE history SET isPinned = $p WHERE id = $id", ("$p", item.IsPinned ? 1 : 0), ("$id", item.Id));
         Publish(item.IsPinned ? ActionKind.Pinned : ActionKind.Unpinned, item.Id);
         RefreshWithoutFetch();
+        Log.Info("store.action", item.IsPinned ? "history item pinned" : "history item unpinned", LogMeta.Clip(item));
     }
 
     public void ToggleBookmark(HistoryItem item)
     {
         var data = LoadContentData(item.Id);
-        if (data is null) return;
+        if (data is null)
+        {
+            Log.Warning("store.action", "bookmark toggle missing content data", ("id", item.Id));
+            return;
+        }
         if (FindBookmarkId(data) is { } existing)
         {
             Exec("DELETE FROM bookmarks WHERE id = $id", ("$id", existing));
@@ -670,13 +711,18 @@ public sealed class HistoryStore : IDisposable
         LoadFolders();
         Publish(item.IsBookmarked ? ActionKind.Bookmarked : ActionKind.Unbookmarked, item.Id);
         RefreshWithoutFetch();
+        Log.Info("store.action", item.IsBookmarked ? "history item bookmarked" : "history item bookmark removed", LogMeta.Clip(item));
     }
 
     /// <summary>Bookmarks the clip into a folder (null = Unfiled). An existing bookmark only changes folder.</summary>
     public void Bookmark(HistoryItem item, BookmarkFolder? folder)
     {
         var data = LoadContentData(item.Id);
-        if (data is null) return;
+        if (data is null)
+        {
+            Log.Warning("store.action", "bookmark insert missing content data", ("id", item.Id));
+            return;
+        }
         if (FindBookmarkId(data) is { } existing)
             Exec("UPDATE bookmarks SET folderId = $f WHERE id = $id", ("$f", folder?.Id), ("$id", existing));
         else
@@ -687,6 +733,7 @@ public sealed class HistoryStore : IDisposable
         LoadFolders();
         Publish(ActionKind.Bookmarked, item.Id);
         RefreshWithoutFetch();
+        Log.Info("store.action", "history item bookmarked into folder", [.. LogMeta.Clip(item), ("foldered", folder is not null)]);
     }
 
     private void InsertBookmark(HistoryItem item, byte[] data, string? folderId)
@@ -732,6 +779,7 @@ public sealed class HistoryStore : IDisposable
             ("$id", folder.Id), ("$n", folder.Name), ("$t", ToUnix(folder.CreatedAt)), ("$s", folder.SortIndex));
         LoadFolders();
         BumpRevision();
+        Log.Info("store.folder", "bookmark folder created", ("id", folder.Id), ("folders", Folders.Count));
         return Folders.Find(f => f.Id == folder.Id) ?? folder;
     }
 
@@ -743,6 +791,7 @@ public sealed class HistoryStore : IDisposable
         LoadFolders();
         LoadBookmarks();
         BumpRevision();
+        Log.Info("store.folder", "bookmark folder renamed", ("id", folder.Id));
     }
 
     /// <summary>Deletes the folder; its bookmarks become Unfiled (ON DELETE SET NULL).</summary>
@@ -753,6 +802,7 @@ public sealed class HistoryStore : IDisposable
         LoadFolders();
         LoadBookmarks();
         BumpRevision();
+        Log.Info("store.folder", "bookmark folder deleted", ("id", folder.Id), ("folders", Folders.Count));
     }
 
     public void MoveBookmark(BookmarkItem item, BookmarkFolder? folder)
@@ -762,6 +812,7 @@ public sealed class HistoryStore : IDisposable
         LoadBookmarks();
         LoadFolders();
         BumpRevision();
+        Log.Debug("store.folder", "bookmark moved", ("id", item.Id), ("foldered", folder is not null));
     }
 
     public void UpdateBookmarkContent(BookmarkItem item, string content)
@@ -781,6 +832,7 @@ public sealed class HistoryStore : IDisposable
             ("$w", m.WordCount), ("$l", m.LineCount), ("$c", m.CharCount), ("$r", m.ReadingTimeSeconds), ("$id", item.Id));
         LoadBookmarks();
         BumpRevision();
+        Log.Debug("store.action", "bookmark edited", [.. LogMeta.Clip(item), ("newChars", m.CharCount)]);
     }
 
     /// <summary>Removes a bookmark; the history clip stays (only its bookmark flag clears).</summary>
@@ -805,12 +857,14 @@ public sealed class HistoryStore : IDisposable
         LoadBookmarks();
         LoadFolders();
         RefreshWithoutFetch();
+        Log.Info("store.action", "bookmark deleted", [.. LogMeta.Clip(item), ("bookmarks", Bookmarks.Count)]);
     }
 
     public void Delete(HistoryItem item)
     {
         DeleteRows([item.Id]);
         RefreshWithoutFetch([item.Id]);
+        Log.Info("store.action", "history item deleted", [.. LogMeta.Clip(item), ("items", Items.Count)]);
     }
 
     public void Clear(bool unpinnedOnly)
@@ -818,6 +872,7 @@ public sealed class HistoryStore : IDisposable
         var ids = Items.Where(i => !unpinnedOnly || !i.IsPinned).Select(i => i.Id).ToList();
         DeleteRows(ids);
         RefreshWithoutFetch(ids);
+        Log.Warning("store.action", "history cleared", ("removed", ids.Count), ("unpinnedOnly", unpinnedOnly), ("remaining", Items.Count));
     }
 
     private void BumpRevision()
@@ -833,6 +888,8 @@ public sealed class HistoryStore : IDisposable
     /// <summary>Runs many writes in one transaction without re-sorting after each, then reloads (seeding test data).</summary>
     public void RunBulk(Action body)
     {
+        var started = Stopwatch.GetTimestamp();
+        Log.Debug("store.bulk", "bulk store write started");
         _transaction = _db.BeginTransaction();
         try
         {
@@ -845,15 +902,21 @@ public sealed class HistoryStore : IDisposable
             _transaction = null;
         }
         Reload();
+        Log.Debug("store.bulk", "bulk store write completed", ("items", Items.Count), ("durationMs", Stopwatch.GetElapsedTime(started).TotalMilliseconds));
     }
 
     // MARK: Paste stack
 
     public void AddToPasteStack(HistoryItem item)
     {
-        if (_pasteStack.Exists(i => i.Id == item.Id)) return;
+        if (_pasteStack.Exists(i => i.Id == item.Id))
+        {
+            Log.Debug("store.pastestack", "item was already in paste stack", ("id", item.Id), ("count", _pasteStack.Count));
+            return;
+        }
         _pasteStack.Add(item);
         PasteStackChanged?.Invoke();
+        Log.Info("store.pastestack", "item added to paste stack", ("id", item.Id), ("count", _pasteStack.Count));
     }
 
     public HistoryItem? PopPasteStack()
@@ -862,6 +925,7 @@ public sealed class HistoryStore : IDisposable
         var item = _pasteStack[0];
         _pasteStack.RemoveAt(0);
         PasteStackChanged?.Invoke();
+        Log.Info("store.pastestack", "item popped from paste stack", ("id", item.Id), ("count", _pasteStack.Count));
         return item;
     }
 }

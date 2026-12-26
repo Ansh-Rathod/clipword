@@ -35,7 +35,10 @@ public static class AppNames
                 if (!string.IsNullOrWhiteSpace(info.ProductName)) return info.ProductName.Trim();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Log.Debug("apps", "app display name could not be read", ("app", LogMeta.App(appId)), ("errorType", ex.GetType().Name));
+        }
         var norm = appId.Replace('/', '\\');
         var file = norm[(norm.LastIndexOf('\\') + 1)..];
         var dot = file.LastIndexOf('.');
@@ -73,8 +76,9 @@ public static class OcrService
             var lines = result.Lines.Select(l => l.Text).Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
             return lines.Count == 0 ? null : string.Join("\n", lines);
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Warning("ocr", "image text recognition failed", ("errorType", ex.GetType().Name), ("hresult", ex.HResult), ("imageBytes", imageData.Length));
             return null;
         }
     }

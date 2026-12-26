@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 
 namespace Clipword.Core;
@@ -14,18 +15,23 @@ public static class SearchService
     public static int[] SearchIndices(string query, SearchMode mode, IReadOnlyList<Text> items, CancellationToken token = default)
     {
         if (string.IsNullOrEmpty(query)) return Enumerable.Range(0, items.Count).ToArray();
+        var started = Stopwatch.GetTimestamp();
+        int[] result;
         switch (mode)
         {
-            case SearchMode.Exact: return Exact(query, items, token);
-            case SearchMode.Fuzzy: return Fuzzy(query, items, token);
-            case SearchMode.Regex: return RegexSearch(query, items, token);
+            case SearchMode.Exact: result = Exact(query, items, token); break;
+            case SearchMode.Fuzzy: result = Fuzzy(query, items, token); break;
+            case SearchMode.Regex: result = RegexSearch(query, items, token); break;
             default:
-                var exact = Exact(query, items, token);
-                if (exact.Length > 0) return exact;
-                var regex = RegexSearch(query, items, token);
-                if (regex.Length > 0) return regex;
-                return Fuzzy(query, items, token);
+                result = Exact(query, items, token);
+                if (result.Length == 0) result = RegexSearch(query, items, token);
+                if (result.Length == 0) result = Fuzzy(query, items, token);
+                break;
         }
+        Log.Debug("search", "search completed",
+            ("mode", mode.ToString()), ("queryChars", query.Length), ("items", items.Count), ("results", result.Length),
+            ("durationMs", Stopwatch.GetElapsedTime(started).TotalMilliseconds));
+        return result;
     }
 
     private static int[] Exact(string query, IReadOnlyList<Text> items, CancellationToken token)
@@ -54,13 +60,19 @@ public static class SearchService
         catch (NotSupportedException)
         {
             try { regex = new Regex(query, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50)); }
-            catch (ArgumentException) { return []; }
+            catch (ArgumentException)
+            {
+                Log.Debug("search", "regex search rejected an invalid pattern", ("queryChars", query.Length), ("engine", "backtracking"));
+                return [];
+            }
         }
         catch (ArgumentException)
         {
+            Log.Debug("search", "regex search rejected an invalid pattern", ("queryChars", query.Length), ("engine", "non-backtracking"));
             return [];
         }
         var result = new List<int>();
+        var timeouts = 0;
         for (var i = 0; i < items.Count; i++)
         {
             if ((i & 255) == 0) token.ThrowIfCancellationRequested();
@@ -69,8 +81,9 @@ public static class SearchService
             {
                 if (regex.IsMatch(text)) result.Add(i);
             }
-            catch (RegexMatchTimeoutException) { }
+            catch (RegexMatchTimeoutException) { timeouts++; }
         }
+        if (timeouts > 0) Log.Warning("search", "regex search timed out on some items", ("timeouts", timeouts), ("items", items.Count), ("queryChars", query.Length));
         return [.. result];
     }
 

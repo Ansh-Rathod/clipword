@@ -6,6 +6,17 @@ namespace Clipword.Core;
 public static class IgnoreRules
 {
     public const string MarkerFormat = "clipword.marker";
+    private static readonly HashSet<string> ReportedRegexProblems = new(StringComparer.Ordinal);
+
+    private static void ReportRegexProblem(string problem, string pattern, Exception ex)
+    {
+        lock (ReportedRegexProblems)
+        {
+            if (!ReportedRegexProblems.Add(problem + "\0" + pattern)) return;
+        }
+        // The pattern itself may be private; its length and the failure type are enough to diagnose it.
+        Log.Warning("ignore.regex", "ignored-regex rule could not be evaluated", ("problem", problem), ("patternChars", pattern.Length), ("errorType", ex.GetType().Name));
+    }
 
     /// <param name="formats">Clipboard format names present.</param>
     /// <param name="sourceApp">Exe path of the app that copied, or null.</param>
@@ -47,8 +58,8 @@ public static class IgnoreRules
                 {
                     if (Regex.IsMatch(plainText, pattern, RegexOptions.None, TimeSpan.FromMilliseconds(100))) return true;
                 }
-                catch (ArgumentException) { }
-                catch (RegexMatchTimeoutException) { }
+                catch (ArgumentException ex) { ReportRegexProblem("invalidPattern", pattern, ex); }
+                catch (RegexMatchTimeoutException ex) { ReportRegexProblem("matchTimeout", pattern, ex); }
             }
         }
         return false;

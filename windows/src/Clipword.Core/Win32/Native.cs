@@ -208,6 +208,14 @@ public static unsafe partial class Native
     /// <summary>Hands memory the app isn't using back to Windows (called while the palette is hidden).</summary>
     public static void TrimWorkingSet()
     {
-        try { EmptyWorkingSet(GetCurrentProcess()); } catch { }
+        try
+        {
+            if (!EmptyWorkingSet(GetCurrentProcess()))
+                Log.Warning("memory", "working-set trim was rejected", ("win32Error", System.Runtime.InteropServices.Marshal.GetLastWin32Error()));
+        }
+        catch (Exception ex)
+        {
+            Log.Warning("memory", "working-set trim failed", ("errorType", ex.GetType().Name), ("hresult", ex.HResult));
+        }
     }
 }

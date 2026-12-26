@@ -28,6 +28,7 @@ public static class AppEnvironment
         }
     }
 
+    public static bool HasDataDirectoryOverride => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLIPWORD_DATA_DIR"));
     public static string StorePath => Path.Combine(DataDirectory, "Storage.sqlite");
     public static string PrefsPath => Path.Combine(DataDirectory, "prefs.json");
     public static string LinkPreviewDirectory => Path.Combine(DataDirectory, "LinkPreviews");

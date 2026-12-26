@@ -11,7 +11,8 @@ public partial class App : Application
         InitializeComponent();
         UnhandledException += (_, e) =>
         {
-            Core.Win32.Log.Error("unhandled", e.Exception);
+            Core.Log.Error("crash.ui", "unhandled UI exception", e.Exception);
+            Core.Log.Flush();
             e.Handled = true;
         };
     }

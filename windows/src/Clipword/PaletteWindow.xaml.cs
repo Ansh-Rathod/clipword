@@ -597,7 +597,10 @@ public sealed partial class PaletteWindow : Window, IPaletteView
             ImageScroll.Visibility = Visibility.Visible;
             ImageScroll.ChangeView(null, 0, null, true);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Log.Debug("palette.preview", "image preview load failed", ("errorType", ex.GetType().Name), ("hresult", ex.HResult));
+        }
     }
 
     // Decoded-preview cache: decoding a multi-MB screenshot is the expensive part, so
@@ -668,27 +671,34 @@ public sealed partial class PaletteWindow : Window, IPaletteView
 
     private async Task ShowLinkPreviewAsync(Uri url, string fallbackTitle, int generation)
     {
-        var preview = await LinkPreviewService.Fetch(url);
-        if (preview is null || !_controller.IsCurrentDetail(generation)) return;
-        _currentLink = url;
-        LinkTitle.Text = preview.Title ?? fallbackTitle;
-        LinkDetail.Text = preview.Description ?? "";
-        LinkDetail.Visibility = preview.Description is null ? Visibility.Collapsed : Visibility.Visible;
-        LinkUrl.Content = url.ToString();
-        var linkWidth = PreviewDecodeWidth();
-        SoftwareBitmapSource? linkBitmap = null;
-        if (preview.Image is { } image)
+        try
         {
-            var key = $"link:{url}:{linkWidth}";
-            linkBitmap = CachedImage(key);
-            if (linkBitmap is null && (linkBitmap = await Decode(image, linkWidth)) is not null) CacheImage(key, linkBitmap);
+            var preview = await LinkPreviewService.Fetch(url);
+            if (preview is null || !_controller.IsCurrentDetail(generation)) return;
+            _currentLink = url;
+            LinkTitle.Text = preview.Title ?? fallbackTitle;
+            LinkDetail.Text = preview.Description ?? "";
+            LinkDetail.Visibility = preview.Description is null ? Visibility.Collapsed : Visibility.Visible;
+            LinkUrl.Content = url.ToString();
+            var linkWidth = PreviewDecodeWidth();
+            SoftwareBitmapSource? linkBitmap = null;
+            if (preview.Image is { } image)
+            {
+                var key = $"link:{url}:{linkWidth}";
+                linkBitmap = CachedImage(key);
+                if (linkBitmap is null && (linkBitmap = await Decode(image, linkWidth)) is not null) CacheImage(key, linkBitmap);
+            }
+            LinkImage.Source = linkBitmap;
+            LinkImageFrame.Visibility = LinkImage.Source is null ? Visibility.Collapsed : Visibility.Visible;
+            if (!_controller.IsCurrentDetail(generation)) return;
+            TextScroll.Visibility = ImageScroll.Visibility = Visibility.Collapsed;
+            LinkScroll.Visibility = Visibility.Visible;
+            LinkScroll.ChangeView(null, 0, null, true);
         }
-        LinkImage.Source = linkBitmap;
-        LinkImageFrame.Visibility = LinkImage.Source is null ? Visibility.Collapsed : Visibility.Visible;
-        if (!_controller.IsCurrentDetail(generation)) return;
-        TextScroll.Visibility = ImageScroll.Visibility = Visibility.Collapsed;
-        LinkScroll.Visibility = Visibility.Visible;
-        LinkScroll.ChangeView(null, 0, null, true);
+        catch (Exception ex)
+        {
+            Log.Debug("palette.preview", "link preview display failed", ("errorType", ex.GetType().Name), ("hresult", ex.HResult));
+        }
     }
 
     private void OnLinkTapped(object sender, TappedRoutedEventArgs e) => OpenUrl(_currentLink);
@@ -699,7 +709,8 @@ public sealed partial class PaletteWindow : Window, IPaletteView
     {
         if (url is null) return;
         HideRequested?.Invoke();
-        try { Process.Start(new ProcessStartInfo(url.ToString()) { UseShellExecute = true }); } catch { }
+        try { Process.Start(new ProcessStartInfo(url.ToString()) { UseShellExecute = true }); }
+        catch (Exception ex) { Log.Warning("palette.link", "link could not be opened in the browser", ("errorType", ex.GetType().Name), ("hresult", ex.HResult)); }
     }
 
     private static TextBlock Header(string text) => new() { Text = text, Style = (Style)Application.Current.Resources["InfoHeader"] };

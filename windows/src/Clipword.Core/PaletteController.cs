@@ -71,6 +71,7 @@ public sealed class PaletteController
 
     public void PaletteWillShow()
     {
+        Log.Debug("palette.lifecycle", "palette preparing to show", ("source", Model.Source.ToString()), ("entries", Model.Entries.Count), ("items", Store.Items.Count), ("bookmarks", Store.Bookmarks.Count));
         if (Model.BuiltRevision != Store.ListRevision) RebuildNow(SelectionPolicy.Follow);
         Model.ListFocused = false;
         _view.RefreshHighlight();
@@ -269,6 +270,7 @@ public sealed class PaletteController
     public void SetSource(PaletteSource source)
     {
         if (source == Model.Source || _view.SheetOpen) return;
+        Log.Debug("palette.source", "palette source changed", ("source", source.ToString()));
         _scrollOffsets[Model.Source] = _view.ScrollOffset;
         Model.SetSource(source);
         _view.ReloadList();
@@ -310,13 +312,15 @@ public sealed class PaletteController
         var cts = _searchCts = new CancellationTokenSource();
         var query = Store.SearchQuery;
 
+        Log.Debug("palette.search", "search scheduled", ("queryChars", query.Length), ("source", Model.Source.ToString()), ("generation", generation));
         void Run()
         {
             if (cts.IsCancellationRequested || generation != _searchGeneration) return;
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var baseItems = Store.FilteredBeforeSearch();
             if (query.Length == 0)
             {
-                Commit(baseItems);
+                Commit(baseItems, baseItems.Count, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 return;
             }
             var texts = new SearchService.Text[baseItems.Count];
@@ -327,12 +331,15 @@ public sealed class PaletteController
                 if (generation != _searchGeneration) return;
                 var result = new List<HistoryItem>(indices.Length);
                 foreach (var i in indices) result.Add(baseItems[i]);
-                Commit(result);
+                Commit(result, baseItems.Count, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             }, cts.Token);
         }
 
-        void Commit(List<HistoryItem> result)
+        void Commit(List<HistoryItem> result, int baseCount, double durationMs)
         {
+            Log.Debug("palette.search", "search committed",
+                ("queryChars", query.Length), ("mode", _prefs.SearchMode.ToString()), ("baseItems", baseCount), ("results", result.Count),
+                ("durationMs", durationMs), ("generation", generation));
             if (query != _lastSearchedQuery)
             {
                 _lastSearchedQuery = query;
@@ -349,6 +356,10 @@ public sealed class PaletteController
     /// <summary>Changes the Type / App / When filters. <paramref name="setCategory"/> / <paramref name="setApp"/> say whether that filter changes (null clears it).</summary>
     public void ApplyFilters(bool setCategory = false, Category? category = null, bool setApp = false, string? app = null, TimeFilter? time = null)
     {
+        Log.Debug("palette.filter", "filters changed",
+            ("category", setCategory ? category?.Raw() ?? "any" : "unchanged"),
+            ("app", setApp ? LogMeta.App(app) ?? "any" : "unchanged"),
+            ("time", time?.Label ?? "unchanged"));
         if (setCategory) Store.ActiveCategory = category;
         if (setApp) Store.ActiveAppId = app;
         if (time is { } t) Store.TimeFilter = t;
@@ -555,6 +566,9 @@ public sealed class PaletteController
         {
             return;
         }
+        Log.Debug("palette.detail", "detail content loaded",
+            ("kind", key.Kind.ToString()), ("id", key.Id), ("category", content.Category.Raw()), ("chars", content.CharCount),
+            ("hasImage", content.LoadImage is not null), ("hasLinkPreview", content.LinkUrl is not null), ("activityEvents", content.Events?.Count ?? 0));
         _view.ShowDetail(content, generation);
     }
 
@@ -575,6 +589,7 @@ public sealed class PaletteController
     public void ActivatePrimary(bool secondary = false, bool withoutFormatting = false)
     {
         if (_view.SheetOpen || Model.SelectedEntry is not { } entry) return;
+        Log.Debug("palette.action", "primary row activation requested", ("entryKind", entry.Kind.ToString()), ("secondary", secondary), ("withoutFormatting", withoutFormatting));
         if (entry.Kind == EntryKind.Folder)
         {
             if (!secondary && entry.FolderId is { } id) ToggleFolder(id);
@@ -604,6 +619,7 @@ public sealed class PaletteController
     public void Perform(PaletteAction action, ClipBase target)
     {
         if (_view.SheetOpen) return;
+        Log.Debug("palette.action", "palette action requested", [.. LogMeta.Clip(target), ("action", action.ToString())]);
         switch (action, target)
         {
             case (PaletteAction.Copy, _):
@@ -650,6 +666,7 @@ public sealed class PaletteController
 
     public void ToggleFolder(string folderId)
     {
+        Log.Debug("palette.folder", "bookmark folder toggled", ("id", folderId));
         Model.ToggleFolder(folderId);
         _view.ReloadList();
         RefreshChrome();
@@ -657,6 +674,7 @@ public sealed class PaletteController
 
     public void DeleteFolder(string folderId)
     {
+        Log.Debug("palette.folder", "bookmark folder deletion requested", ("id", folderId));
         if (Store.Folder(folderId) is not { } folder) return;
         Model.Mutate(() => Store.DeleteFolder(folder));
         AfterMutation();
@@ -673,6 +691,7 @@ public sealed class PaletteController
     public void ShowActionsMenu()
     {
         if (Model.SelectedEntry is not { } entry || Model.SelectedEntryIndex is not { } row) return;
+        Log.Debug("palette.action", "actions menu opened", ("entryKind", entry.Kind.ToString()), ("row", row));
         if (entry.Kind is not (EntryKind.History or EntryKind.Bookmark or EntryKind.Folder)) return;
         if (!_view.IsRowFullyVisible(row)) _view.Reveal(row, false);
         _view.ShowActionsMenu(entry, row);
@@ -692,6 +711,7 @@ public sealed class PaletteController
 
     public void PresentEditSheet(string text, Action<string> onSave)
     {
+        Log.Debug("palette.sheet", "edit sheet opened", ("chars", text.Length));
         _view.PresentEditSheet(text, value =>
         {
             onSave(value);
@@ -703,6 +723,7 @@ public sealed class PaletteController
 
     public void PresentFolderSheet(FolderSheetMode mode, string id, string currentName = "")
     {
+        Log.Debug("palette.sheet", "folder sheet opened", ("mode", mode.ToString()), ("id", id), ("rename", mode == FolderSheetMode.Rename));
         _view.PresentFolderSheet(mode == FolderSheetMode.Rename, mode == FolderSheetMode.Rename ? currentName : "", value =>
         {
             switch (mode)

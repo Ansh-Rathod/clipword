@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -50,14 +51,21 @@ public static partial class LinkPreviewService
 
     private static async Task<LinkPreview?> FetchUncached(Uri url)
     {
+        var started = Stopwatch.GetTimestamp();
         var key = url.ToString();
-        if (ReadCache(key, out var cached)) return cached is null ? null : cached with { Url = url };
+        if (ReadCache(key, out var cached))
+        {
+            Log.Debug("linkpreview", "link preview cache hit", ("negative", cached is null));
+            return cached is null ? null : cached with { Url = url };
+        }
+        Log.Debug("linkpreview", "link preview fetch started");
         try
         {
             var body = await GetCapped(url, MaxBodyBytes, html: true);
             if (body is null)
             {
                 WriteCache(key, null);
+                Log.Info("linkpreview", "link preview fetch produced no preview", ("durationMs", Stopwatch.GetElapsedTime(started).TotalMilliseconds));
                 return null;
             }
             var meta = Parse(Encoding.UTF8.GetString(body), url);
@@ -66,11 +74,15 @@ public static partial class LinkPreviewService
             if (meta.Icon is { } iconUrl) icon = await GetCapped(iconUrl, MaxImageBytes, html: false);
             var preview = new LinkPreview(url, meta.Title, meta.Description, image, icon);
             WriteCache(key, preview);
+            Log.Info("linkpreview", "link preview fetched",
+                ("bodyBytes", body.Length), ("imageBytes", image?.Length ?? 0), ("iconBytes", icon?.Length ?? 0),
+                ("hasTitle", meta.Title is not null), ("durationMs", Stopwatch.GetElapsedTime(started).TotalMilliseconds));
             return preview;
         }
-        catch
+        catch (Exception ex)
         {
             WriteCache(key, null);
+            Log.Warning("linkpreview", "link preview fetch failed", ("errorType", ex.GetType().Name), ("hresult", ex.HResult), ("durationMs", Stopwatch.GetElapsedTime(started).TotalMilliseconds));
             return null;
         }
     }
@@ -80,9 +92,17 @@ public static partial class LinkPreviewService
         try
         {
             using var response = await Client.Value.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-            if ((int)response.StatusCode >= 400) return null;
+            if ((int)response.StatusCode >= 400)
+            {
+                Log.Debug("linkpreview", "link preview request returned HTTP error", ("status", (int)response.StatusCode), ("html", html));
+                return null;
+            }
             var type = response.Content.Headers.ContentType?.MediaType ?? "";
-            if (html && type.Length > 0 && !type.StartsWith("text/", StringComparison.OrdinalIgnoreCase)) return null;
+            if (html && type.Length > 0 && !type.StartsWith("text/", StringComparison.OrdinalIgnoreCase))
+            {
+                Log.Debug("linkpreview", "link preview response had a non-text media type", ("mediaType", type), ("status", (int)response.StatusCode));
+                return null;
+            }
             await using var stream = await response.Content.ReadAsStreamAsync();
             var buffer = new MemoryStream();
             var chunk = new byte[16 * 1024];
@@ -90,12 +110,17 @@ public static partial class LinkPreviewService
             while ((read = await stream.ReadAsync(chunk)) > 0)
             {
                 buffer.Write(chunk, 0, read);
-                if (buffer.Length > cap) return html ? buffer.ToArray() : null;
+                if (buffer.Length > cap)
+                {
+                    Log.Debug("linkpreview", "link preview response exceeded size cap", ("capBytes", cap), ("html", html));
+                    return html ? buffer.ToArray() : null;
+                }
             }
             return buffer.ToArray();
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Debug("linkpreview", "link preview request failed", ("errorType", ex.GetType().Name), ("hresult", ex.HResult), ("html", html));
             return null;
         }
     }
@@ -160,18 +185,29 @@ public static partial class LinkPreviewService
             if (DateTime.Now - info.LastWriteTime > (success ? SuccessTtl : FailureTtl))
             {
                 info.Delete();
+                Log.Debug("linkpreview.cache", "expired link preview cache entry removed", ("success", success));
                 return false;
             }
             if (success && root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
             {
                 string? Str(string name) => data.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-                byte[]? Bytes(string name) { var v = Str(name); try { return v is null ? null : Convert.FromBase64String(v); } catch { return null; } }
+                byte[]? Bytes(string name)
+                {
+                    var v = Str(name);
+                    try { return v is null ? null : Convert.FromBase64String(v); }
+                    catch (Exception ex)
+                    {
+                        Log.Warning("linkpreview.cache", "cached link preview field was not valid base64", ("field", name), ("encodedChars", v?.Length ?? 0), ("errorType", ex.GetType().Name));
+                        return null;
+                    }
+                }
                 preview = new LinkPreview(new Uri(url), Str("title"), Str("description"), Bytes("image"), Bytes("icon"));
             }
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Warning("linkpreview.cache", "link preview cache entry could not be read", ("errorType", ex.GetType().Name), ("hresult", ex.HResult));
             return false;
         }
     }
@@ -203,7 +239,10 @@ public static partial class LinkPreviewService
             }
             EvictIfNeeded();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Log.Warning("linkpreview.cache", "link preview cache entry could not be written", ("errorType", ex.GetType().Name), ("hresult", ex.HResult));
+        }
     }
 
     private static void WriteOptional(Utf8JsonWriter w, string name, string? value)
@@ -221,8 +260,10 @@ public static partial class LinkPreviewService
         {
             if (total <= CacheBudgetBytes) break;
             total -= file.Length;
-            try { file.Delete(); } catch { }
+            try { file.Delete(); }
+            catch (Exception ex) { Log.Warning("linkpreview.cache", "link preview cache eviction failed", ("errorType", ex.GetType().Name), ("hresult", ex.HResult)); }
         }
+        Log.Info("linkpreview.cache", "link preview cache evicted old entries", ("remainingBytes", total), ("budgetBytes", CacheBudgetBytes));
     }
 
     public static long CacheBytes()
@@ -231,7 +272,11 @@ public static partial class LinkPreviewService
         {
             return Directory.Exists(CacheDir) ? new DirectoryInfo(CacheDir).GetFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) : 0;
         }
-        catch { return 0; }
+        catch (Exception ex)
+        {
+            Log.Debug("linkpreview.cache", "link preview cache size could not be read", ("errorType", ex.GetType().Name), ("hresult", ex.HResult));
+            return 0;
+        }
     }
 
     public static void ClearCache()
@@ -241,7 +286,10 @@ public static partial class LinkPreviewService
             if (!Directory.Exists(CacheDir)) return;
             foreach (var file in new DirectoryInfo(CacheDir).GetFiles()) file.Delete();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Log.Warning("linkpreview.cache", "link preview cache could not be cleared", ("errorType", ex.GetType().Name), ("hresult", ex.HResult));
+        }
     }
 
     public static string FormatBytes(long bytes)
