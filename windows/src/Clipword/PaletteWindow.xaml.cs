@@ -14,6 +14,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
+using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI.Core;
@@ -523,7 +524,7 @@ public sealed partial class PaletteWindow : Window, IPaletteView
         InfoStack.Children.Add(InfoRow("Content type", category.Label()));
     }
 
-    private const int MaxPreviewCharacters = 200_000;
+    private const int MaxPreviewCharacters = 10_000;
 
     private void ShowText(string text)
     {
@@ -561,9 +562,9 @@ public sealed partial class PaletteWindow : Window, IPaletteView
             foreach (var e in content.Events.Take(50)) InfoStack.Children.Add(ActivityRow(e));
         }
 
-        if (content.ImageData is { } data)
+        if (content.LoadImage is { } load)
         {
-            _ = ShowImageAsync(data, generation);
+            _ = ShowImageAsync(load, generation, content.ImageKey);
         }
         else if (content.LinkUrl is { } link && _prefs.LoadLinkPreviews)
         {
@@ -571,11 +572,21 @@ public sealed partial class PaletteWindow : Window, IPaletteView
         }
     }
 
-    private async Task ShowImageAsync(byte[] data, int generation)
+    private async Task ShowImageAsync(Func<byte[]?> load, int generation, string? cacheKey)
     {
         try
         {
-            var bitmap = await Decode(data, 1200);
+            var width = PreviewDecodeWidth();
+            var key = cacheKey is null ? null : $"{cacheKey}:{width}";
+            SoftwareBitmapSource? bitmap = key is null ? null : CachedImage(key);
+            if (bitmap is null)
+            {
+                // The blob load itself stays on the UI thread (the store is not thread-safe),
+                // but the cache above means it usually never happens at all.
+                if (load() is not { } data) return;
+                bitmap = await Decode(data, width);
+                if (bitmap is not null && key is not null) CacheImage(key, bitmap);
+            }
             if (bitmap is null || !_controller.IsCurrentDetail(generation)) return;
             ImagePreview.Source = bitmap;
             TextScroll.Visibility = LinkScroll.Visibility = Visibility.Collapsed;
@@ -585,21 +596,68 @@ public sealed partial class PaletteWindow : Window, IPaletteView
         catch { }
     }
 
-    /// <summary>Decodes off the UI thread, downscaled for the pane (large screenshots never decode at full size).</summary>
-    private static async Task<BitmapImage?> Decode(byte[] data, int maxPixelWidth)
+    // Decoded-preview cache: decoding a multi-MB screenshot is the expensive part, so
+    // re-selecting a clip (or scrolling back and forth) must not decode again. Small
+    // FIFO eviction; entries are display-sized, roughly a megabyte each.
+    private static readonly Dictionary<string, SoftwareBitmapSource> ImageCache = new();
+    private static readonly Queue<string> ImageCacheOrder = new();
+    private const int ImageCacheSize = 24;
+
+    private static SoftwareBitmapSource? CachedImage(string key)
     {
-        var bitmap = new BitmapImage { DecodePixelType = DecodePixelType.Physical };
-        using var stream = new InMemoryRandomAccessStream();
-        await stream.WriteAsync(data.AsBuffer());
-        stream.Seek(0);
-        // PNG width: avoid upscaling small images.
-        if (data.Length > 24 && data[0] == 0x89)
+        lock (ImageCache) return ImageCache.GetValueOrDefault(key);
+    }
+
+    private static void CacheImage(string key, SoftwareBitmapSource bitmap)
+    {
+        lock (ImageCache)
         {
-            var w = (data[16] << 24) | (data[17] << 16) | (data[18] << 8) | data[19];
-            if (w > maxPixelWidth) bitmap.DecodePixelWidth = maxPixelWidth;
+            if (ImageCache.ContainsKey(key)) return;
+            ImageCache[key] = bitmap;
+            ImageCacheOrder.Enqueue(key);
+            while (ImageCacheOrder.Count > ImageCacheSize)
+            {
+                var evicted = ImageCacheOrder.Dequeue();
+                ImageCache.Remove(evicted);
+            }
         }
-        await bitmap.SetSourceAsync(stream);
-        return bitmap;
+    }
+
+    /// <summary>Decode width for the detail pane: the pane's pixel width at the current DPI, never upscaled.</summary>
+    private int PreviewDecodeWidth()
+    {
+        var scale = Root.XamlRoot?.RasterizationScale ?? 1.0;
+        var logical = Detail.ActualWidth - 28;
+        if (logical < 100) logical = 380;
+        return Math.Max(100, (int)(logical * scale));
+    }
+
+    /// <summary>
+    /// Decodes entirely off the UI thread and scaled down at decode time (the Files app's
+    /// SoftwareBitmap pipeline): BitmapImage.SetSourceAsync contends on the UI thread under
+    /// load, and decoding a full-size screenshot just to show it 400 px wide is the cost
+    /// this avoids. Only the final GPU upload happens here.
+    /// </summary>
+    private static async Task<SoftwareBitmapSource?> Decode(byte[] data, int maxPixelWidth)
+    {
+        var software = await Task.Run(async () =>
+        {
+            using var stream = new InMemoryRandomAccessStream();
+            await stream.WriteAsync(data.AsBuffer());
+            stream.Seek(0);
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            var transform = new BitmapTransform();
+            if (decoder.PixelWidth > maxPixelWidth)
+            {
+                transform.ScaledWidth = (uint)maxPixelWidth;
+                transform.ScaledHeight = Math.Max(1, decoder.PixelHeight * (uint)maxPixelWidth / decoder.PixelWidth);
+            }
+            return await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, transform, ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
+        });
+        var source = new SoftwareBitmapSource();
+        await source.SetBitmapAsync(software);
+        software.Dispose();
+        return source;
     }
 
     private Uri? _currentLink;
@@ -613,7 +671,15 @@ public sealed partial class PaletteWindow : Window, IPaletteView
         LinkDetail.Text = preview.Description ?? "";
         LinkDetail.Visibility = preview.Description is null ? Visibility.Collapsed : Visibility.Visible;
         LinkUrl.Content = url.ToString();
-        LinkImage.Source = preview.Image is { } image ? await Decode(image, 900) : null;
+        var linkWidth = PreviewDecodeWidth();
+        SoftwareBitmapSource? linkBitmap = null;
+        if (preview.Image is { } image)
+        {
+            var key = $"link:{url}:{linkWidth}";
+            linkBitmap = CachedImage(key);
+            if (linkBitmap is null && (linkBitmap = await Decode(image, linkWidth)) is not null) CacheImage(key, linkBitmap);
+        }
+        LinkImage.Source = linkBitmap;
         LinkImageFrame.Visibility = LinkImage.Source is null ? Visibility.Collapsed : Visibility.Visible;
         if (!_controller.IsCurrentDetail(generation)) return;
         TextScroll.Visibility = ImageScroll.Visibility = Visibility.Collapsed;

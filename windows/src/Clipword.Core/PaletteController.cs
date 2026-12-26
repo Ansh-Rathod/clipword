@@ -498,7 +498,7 @@ public sealed class PaletteController
     }
 
     private static string PreviewHead(string? text) =>
-        text is null ? "" : text.Length > 4000 ? text[..4000] : text;
+        text is null ? "" : text.Length > 800 ? text[..800] : text;
 
     /// <summary>Loads the pending detail now instead of after the delay (tests, edits).</summary>
     public void FlushDetail()
@@ -521,7 +521,8 @@ public sealed class PaletteController
             content = new DetailContent
             {
                 Text = item.PlainText ?? item.DisplayTitle,
-                ImageData = item.ContentType == ContentType.Image ? Store.LoadImageData(item.Id) : null,
+                LoadImage = item.ContentType == ContentType.Image ? () => Store.LoadImageData(item.Id) : null,
+                ImageKey = item.Id,
                 AppId = item.AppId,
                 AppName = AppName(item.AppId),
                 Category = item.Category,
@@ -538,7 +539,8 @@ public sealed class PaletteController
             content = new DetailContent
             {
                 Text = bookmark.PlainText ?? bookmark.DisplayTitle,
-                ImageData = bookmark.ContentType == ContentType.Image ? Store.LoadBookmarkImageData(bookmark.Id) : null,
+                LoadImage = bookmark.ContentType == ContentType.Image ? () => Store.LoadBookmarkImageData(bookmark.Id) : null,
+                ImageKey = bookmark.Id,
                 AppId = bookmark.AppId,
                 AppName = AppName(bookmark.AppId),
                 Category = bookmark.Category,

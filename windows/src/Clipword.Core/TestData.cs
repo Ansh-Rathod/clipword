@@ -1,4 +1,7 @@
 using System.Text;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
 
 namespace Clipword.Core;
 
@@ -67,19 +70,85 @@ public static class TestData
         var folders = new[] { store.CreateFolder("Work"), store.CreateFolder("Snippets"), store.CreateFolder("Empty folder demo") };
         store.RunBulk(() =>
         {
+        var heavyImages = HeavyImages(random);
         for (var i = 0; i < count; i++)
         {
             // Oldest first, so the newest clip ends up on top.
             clock = now.AddMinutes(-(double)(count - i) / count * days * 24 * 60);
-            var text = Sample(i, random);
-            // Every seeded row is distinct, so a seed of N gives exactly N clips.
-            if (!seen.Add(text)) { text = $"{text} ({i})"; seen.Add(text); }
-            var item = store.Add(new Snapshot { PlainText = text, ContentType = ContentType.Text, PasteboardTypes = ["CF_UNICODETEXT"] }, Apps[random.Next(Apps.Length)]);
+            HistoryItem? item;
+            if (i % 20 == 12 && heavyImages.Length > 0)
+            {
+                // A large screenshot-sized image, like a screen capture.
+                var png = heavyImages[i / 20 % heavyImages.Length];
+                item = store.Add(new Snapshot { PlainText = $"Screenshot noise {i}", ImageData = png, ContentType = ContentType.Image, PasteboardTypes = ["CF_DIB"] }, Apps[random.Next(Apps.Length)]);
+            }
+            else if (i % 15 == 7)
+            {
+                // A huge text clip: a long log or document paste.
+                item = store.Add(new Snapshot { PlainText = LongText(i, random), ContentType = ContentType.Text, PasteboardTypes = ["CF_UNICODETEXT"] }, Apps[random.Next(Apps.Length)]);
+            }
+            else
+            {
+                var text = Sample(i, random);
+                // Every seeded row is distinct, so a seed of N gives exactly N clips.
+                if (!seen.Add(text)) { text = $"{text} ({i})"; seen.Add(text); }
+                item = store.Add(new Snapshot { PlainText = text, ContentType = ContentType.Text, PasteboardTypes = ["CF_UNICODETEXT"] }, Apps[random.Next(Apps.Length)]);
+            }
             if (item is null) continue;
             if (i % 97 == 0) store.TogglePin(item);
             if (i % 53 == 0) store.Bookmark(item, i % 106 == 0 ? folders[i % 2] : null);
         }
         });
+    }
+
+    private static string LongText(int i, Random random)
+    {
+        var sb = new StringBuilder(220_000);
+        sb.AppendLine($"Log capture {i}");
+        var lines = random.Next(1500, 3500);
+        for (var l = 0; l < lines; l++)
+            sb.AppendLine($"[{l:D5}] " + Sentence(random, random.Next(8, 20)));
+        return sb.ToString();
+    }
+
+    /// <summary>A few distinct large noise PNGs (noise compresses badly, so these are multi-MB like real screenshots).</summary>
+    private static byte[][] HeavyImages(Random random)
+    {
+        try
+        {
+            const int w = 1920, h = 1080;
+            var tasks = new Task<byte[]>[4];
+            for (var v = 0; v < tasks.Length; v++)
+            {
+                var variant = v;
+                tasks[v] = Task.Run(async () =>
+                {
+                    var rng = new Random(variant * 7919 + 13);
+                    var pixels = new byte[w * h * 4];
+                    rng.NextBytes(pixels);
+                    // Flat sky-ish band on top, so the image isn't pure noise (encodes faster, still heavy).
+                    for (var y = 0; y < 200; y++)
+                        for (var x = 0; x < w; x++)
+                        {
+                            var o = (y * w + x) * 4;
+                            pixels[o] = (byte)(120 + variant * 20); pixels[o + 1] = 160; pixels[o + 2] = 220; pixels[o + 3] = 255;
+                        }
+                    using var stream = new InMemoryRandomAccessStream();
+                    var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+                    encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, w, h, 96, 96, pixels);
+                    await encoder.FlushAsync();
+                    var bytes = new byte[stream.Size];
+                    stream.Seek(0);
+                    await stream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, InputStreamOptions.None);
+                    return bytes;
+                });
+            }
+            return Task.WhenAll(tasks).GetAwaiter().GetResult();
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     private sealed class NullClipboard : IClipboardService

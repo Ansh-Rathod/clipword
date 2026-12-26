@@ -211,11 +211,11 @@ struct GeneralPane: View {
             }
             Section("Paste") {
                 Picker(selection: $pasteAutomatically) {
-                    Text("Paste").tag(true)
+                    Text("Paste where you were working").tag(true)
                     Text("Copy to clipboard").tag(false)
                 } label: {
                     Text("Return key")
-                    Text("⌘+Return does the other action")
+                    Text(pasteAutomatically ? "⌘+Return copies instead" : "⌘+Return pastes instead")
                 }
                 Toggle("Paste without formatting by default", isOn: $pasteWithoutFormatting)
             }
