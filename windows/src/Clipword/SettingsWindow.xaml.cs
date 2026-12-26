@@ -44,9 +44,26 @@ public sealed partial class SettingsWindow : Window
         SetTitleBar(TitleBar);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Clipword.ico"));
         var scale = Native.GetDpiForWindow(WindowNative.GetWindowHandle(this)) / 96.0;
-        AppWindow.Resize(new SizeInt32((int)(760 * scale), (int)(620 * scale)));
+        var width = (int)(760 * scale);
+        var height = (int)(620 * scale);
+        AppWindow.Resize(new SizeInt32(width, height));
+        CenterOnCursorMonitor(width, height);
         Content.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(OnPreviewKeyDown), true);
         Nav.SelectedItem = Nav.MenuItems[0];
+    }
+
+    private void CenterOnCursorMonitor(int width, int height)
+    {
+        Native.GetCursorPos(out var cursor);
+        const uint MONITOR_DEFAULTTONEAREST = 2;
+        var info = new Native.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Native.MONITORINFO>() };
+        Native.GetMonitorInfo(Native.MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), ref info);
+        var work = info.rcWork;
+        var x = work.Left + (work.Right - work.Left - width) / 2;
+        var y = work.Top + (work.Bottom - work.Top - height) / 2;
+        AppWindow.Move(new PointInt32(
+            Math.Clamp(x, work.Left, Math.Max(work.Left, work.Right - width)),
+            Math.Clamp(y, work.Top, Math.Max(work.Top, work.Bottom - height))));
     }
 
     public void Show(SettingsSection? section)

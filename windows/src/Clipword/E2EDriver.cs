@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using Clipword.Core;
+using Clipword.Core.Win32;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -171,6 +172,17 @@ internal sealed class E2EDriver(AppHost host, string resultsPath)
         // Settings: every page builds and renders (catches XAML / trimming problems in the AOT build).
         host.ShowSettings(SettingsSection.General);
         Check(host.Settings is not null, "settings window opens");
+        var settings = host.Settings!;
+        var pos = settings.AppWindow.Position;
+        var windowSize = settings.AppWindow.Size;
+        var center = new Native.POINT { X = pos.X + windowSize.Width / 2, Y = pos.Y + windowSize.Height / 2 };
+        var monitor = new Native.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Native.MONITORINFO>() };
+        Native.GetMonitorInfo(Native.MonitorFromPoint(center, 2), ref monitor);
+        var work = monitor.rcWork;
+        var expectedX = work.Left + Math.Max(0, (work.Right - work.Left - windowSize.Width) / 2);
+        var expectedY = work.Top + Math.Max(0, (work.Bottom - work.Top - windowSize.Height) / 2);
+        Line($"settings_position {pos.X},{pos.Y} expected {expectedX},{expectedY}");
+        Check(pos.X == expectedX && pos.Y == expectedY, "settings window is centered in its monitor work area");
         foreach (var section in Enum.GetValues<SettingsSection>())
         {
             host.Settings!.Select(section);
