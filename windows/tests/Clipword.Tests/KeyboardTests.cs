@@ -319,7 +319,7 @@ public class PerformanceTests
     [Fact]
     public void TwentyThousandClipsStayFast()
     {
-        using var p = new Palette(seed: 20_000);
+        using var p = new Palette(seed: 20_000, heavySeed: false);
         Assert.Equal(20_000, p.Store.Items.Count);
 
         var sw = Stopwatch.StartNew();

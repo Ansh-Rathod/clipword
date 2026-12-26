@@ -115,9 +115,9 @@ public sealed class Palette : IDisposable
     public readonly PaletteController Controller;
     public int Hides, Quits, Settings, OpenShortcuts;
 
-    public Palette(int seed = 0, Action<Env>? setup = null)
+    public Palette(int seed = 0, Action<Env>? setup = null, bool heavySeed = true)
     {
-        Env = new Env(seed);
+        Env = new Env(seed, heavySeed);
         setup?.Invoke(Env);
         Controller = new PaletteController(Env.Store, Env.Prefs, Ui, () => Env.Now)
         {

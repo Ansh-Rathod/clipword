@@ -38,9 +38,9 @@ public sealed class Env : IDisposable
     public DateTime Now = new(2026, 12, 16, 12, 0, 0, DateTimeKind.Local);
     public HistoryStore Store { get; private set; }
 
-    public Env(int seed = 0)
+    public Env(int seed = 0, bool heavySeed = true)
     {
-        if (seed > 0) TestData.Seed(Dir.Db, seed);
+        if (seed > 0) TestData.Seed(Dir.Db, seed, includeHeavy: heavySeed);
         Store = new HistoryStore(Dir.Db, Prefs, Clipboard, Paster, () => Now);
     }
 

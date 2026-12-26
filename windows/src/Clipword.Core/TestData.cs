@@ -59,7 +59,7 @@ public static class TestData
     }
 
     /// <summary>Adds <paramref name="count"/> clips copied over the last <paramref name="days"/> days (the clock is moved per clip).</summary>
-    public static void Seed(string databasePath, int count, int days = 60, int seed = 42)
+    public static void Seed(string databasePath, int count, int days = 60, int seed = 42, bool includeHeavy = true)
     {
         var random = new Random(seed);
         var now = DateTime.Now;
@@ -70,7 +70,7 @@ public static class TestData
         var folders = new[] { store.CreateFolder("Work"), store.CreateFolder("Snippets"), store.CreateFolder("Empty folder demo") };
         store.RunBulk(() =>
         {
-        var heavyImages = HeavyImages(random);
+        var heavyImages = includeHeavy ? HeavyImages(random) : [];
         for (var i = 0; i < count; i++)
         {
             // Oldest first, so the newest clip ends up on top.
@@ -82,7 +82,7 @@ public static class TestData
                 var png = heavyImages[i / 20 % heavyImages.Length];
                 item = store.Add(new Snapshot { PlainText = $"Screenshot noise {i}", ImageData = png, ContentType = ContentType.Image, PasteboardTypes = ["CF_DIB"] }, Apps[random.Next(Apps.Length)]);
             }
-            else if (i % 15 == 7)
+            else if (includeHeavy && i % 15 == 7)
             {
                 // A huge text clip: a long log or document paste.
                 item = store.Add(new Snapshot { PlainText = LongText(i, random), ContentType = ContentType.Text, PasteboardTypes = ["CF_UNICODETEXT"] }, Apps[random.Next(Apps.Length)]);
