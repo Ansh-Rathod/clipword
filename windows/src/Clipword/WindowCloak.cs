@@ -8,12 +8,12 @@ using WinRT.Interop;
 namespace Clipword;
 
 /// <summary>
-/// Keeps DWM from showing a WinUI window before XAML's first frame has been committed.
-/// WinUI otherwise makes the HWND visible while its client surface is still empty, which
-/// Windows fades in as a black or white frame. Cloaking hides the window only visually:
-/// Win32 still treats it as visible and XAML keeps rendering into it.
+/// Keeps DWM from showing a WinUI window while its content is not presentable.
+/// Before XAML's first committed frame the client surface is empty; while closing,
+/// XAML is torn down before the native frame disappears. Cloaking hides the window
+/// only visually: Win32 still treats it as visible and XAML keeps rendering into it.
 /// </summary>
-internal sealed class FirstFrameCloak
+internal sealed class WindowCloak
 {
     private const uint DWMWA_CLOAK = 13;
     private static readonly TimeSpan FallbackDelay = TimeSpan.FromMilliseconds(500);
@@ -26,7 +26,7 @@ internal sealed class FirstFrameCloak
     private int _generation;
     private int _fallbackGeneration;
 
-    public FirstFrameCloak(Window window)
+    public WindowCloak(Window window)
     {
         _window = window;
         _hwnd = WindowNative.GetWindowHandle(window);
@@ -39,8 +39,16 @@ internal sealed class FirstFrameCloak
             _generation++;
             StopWaiting();
             _fallback.Stop();
-            SetCloaked(false);
         };
+    }
+
+    /// <summary>Cloaks the window before XAML tears its content down.</summary>
+    public void PrepareForClose()
+    {
+        _generation++;
+        StopWaiting();
+        _fallback.Stop();
+        SetCloaked(true);
     }
 
     /// <summary>Cloaks a hidden window until its first visible frame is committed. No-op when already shown.</summary>
